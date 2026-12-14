@@ -28,12 +28,46 @@ final class ScaleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
 
     var onSample: ((Double, Double) -> Void)?
 
+    static let isDemo = ProcessInfo.processInfo.arguments.contains("-demo")
+    private var demoTimer: Timer?
+
     override init() {
         super.init()
-        central = CBCentralManager(delegate: self, queue: .main)
+        if ScaleManager.isDemo {
+            startDemo()
+        } else {
+            central = CBCentralManager(delegate: self, queue: .main)
+        }
+    }
+
+    /// Modo demonstração (simulador/capturas de tela): gera uma curva de força falsa a ~7 Hz.
+    private func startDemo() {
+        status = "Conectado: IF_B7W (demonstração)"
+        connected = true
+        demoTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 7.0, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            let t = Date().timeIntervalSince(self.start)
+            let phase = t.truncatingRemainder(dividingBy: 6)
+            let kg = phase < 4 ? 22 * sin(min(phase, 1.2) / 1.2 * .pi / 2) + Double.random(in: -0.4...0.4) : 0.3
+            self.ingest(kg: max(0, kg), t: t, name: "IF_B7W")
+        }
+    }
+
+    private func ingest(kg w: Double, t: Double, name: String) {
+        raw = w
+        let kg = max(0, w - tare)
+        stamps.append(t)
+        stamps.removeAll { t - $0 > 2 }
+        hz = Double(stamps.count) / 2.0
+        current = kg
+        if kg > peak { peak = kg }
+        samples.append(Sample(t: t, kg: kg))
+        samples.removeAll { t - $0.t > 10 }
+        onSample?(t, kg)
     }
 
     func startScan() {
+        if ScaleManager.isDemo { return }
         guard central.state == .poweredOn else {
             status = "Ligue o Bluetooth"
             return
@@ -75,21 +109,8 @@ final class ScaleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
 
         lastHex = b.map { String(format: "%02x", $0) }.joined(separator: " ")
         let w = Double((Int(b[12]) << 8) | Int(b[13])) / 100.0
-        raw = w
-        let kg = max(0, w - tare)
-        let t = Date().timeIntervalSince(start)
-
-        stamps.append(t)
-        stamps.removeAll { t - $0 > 2 }
-        hz = Double(stamps.count) / 2.0
-
-        current = kg
-        if kg > peak { peak = kg }
         connected = true
         status = "Conectado: \(p.name ?? "balança")"
-
-        samples.append(Sample(t: t, kg: kg))
-        samples.removeAll { t - $0.t > 10 }
-        onSample?(t, kg)
+        ingest(kg: w, t: Date().timeIntervalSince(start), name: p.name ?? "balança")
     }
 }

@@ -37,6 +37,16 @@ final class TrialStore: ObservableObject {
         .appendingPathComponent("trials.json")
 
     init() {
+        if ScaleManager.isDemo {
+            let n = UserDefaults.standard.string(forKey: "patient") ?? "Paciente"
+            let data: [(String, String, Double)] = [
+                ("Abdução quadril", "D", 21.8), ("Abdução quadril", "E", 17.4),
+                ("Extensão joelho", "D", 38.2), ("Extensão joelho", "E", 36.9),
+                ("RE ombro", "D", 11.3), ("RE ombro", "E", 10.8)
+            ]
+            trials = data.map { Trial(patient: n, test: $0.0, side: $0.1, peak: $0.2, bodyWeight: 62, curve: []) }
+            return
+        }
         if let d = try? Data(contentsOf: url),
            let t = try? JSONDecoder().decode([Trial].self, from: d) {
             trials = t
@@ -44,6 +54,7 @@ final class TrialStore: ObservableObject {
     }
 
     private func save() {
+        if ScaleManager.isDemo { return }
         if let d = try? JSONEncoder().encode(trials) {
             try? d.write(to: url, options: .atomic)
         }

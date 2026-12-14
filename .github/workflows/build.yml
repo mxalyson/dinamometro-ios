@@ -27,3 +27,45 @@ jobs:
         with:
           name: Dinamometro-ipa
           path: Dinamometro.ipa
+
+  screenshots:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar XcodeGen
+        run: brew install xcodegen
+      - name: Gerar projeto
+        run: xcodegen generate
+      - name: Criar e ligar simulador
+        run: |
+          UDID=$(xcrun simctl create shot "iPhone 16")
+          echo "UDID=$UDID" >> $GITHUB_ENV
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+      - name: Compilar para simulador
+        run: |
+          xcodebuild -project Dinamometro.xcodeproj -scheme Dinamometro \
+            -configuration Debug -sdk iphonesimulator -destination "id=$UDID" \
+            -derivedDataPath simbuild CODE_SIGNING_ALLOWED=NO build
+      - name: Capturar telas
+        run: |
+          APP=simbuild/Build/Products/Debug-iphonesimulator/Dinamometro.app
+          BID=com.alysontavares.dinamometro
+          xcrun simctl install "$UDID" "$APP"
+          xcrun simctl status_bar "$UDID" override --time 9:41 --batteryLevel 100 --cellularBars 4 || true
+          mkdir shots
+          shoot () {
+            xcrun simctl terminate "$UDID" $BID || true
+            xcrun simctl launch "$UDID" $BID -demo -patient "Maria Silva" -bodyWeight 62 $2
+            sleep 9
+            xcrun simctl io "$UDID" screenshot "shots/$1.png"
+          }
+          xcrun simctl ui "$UDID" appearance light
+          shoot 1-tela-inicial-claro ""
+          shoot 2-resultados-claro -showResults
+          xcrun simctl ui "$UDID" appearance dark
+          shoot 3-tela-inicial-escuro ""
+      - uses: actions/upload-artifact@v4
+        with:
+          name: capturas-de-tela
+          path: shots/

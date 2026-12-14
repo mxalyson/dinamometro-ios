@@ -53,15 +53,24 @@ struct ContentView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 14) {
-                    liveCard
-                    chartCard
-                    setupCard
-                    resultsCard
-                    debugCard
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: 14) {
+                        liveCard
+                        chartCard
+                        setupCard
+                        resultsCard.id("results")
+                        debugCard
+                    }
+                    .padding()
                 }
-                .padding()
+                .onAppear {
+                    if ProcessInfo.processInfo.arguments.contains("-showResults") {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                            proxy.scrollTo("results", anchor: .top)
+                        }
+                    }
+                }
             }
             .navigationTitle("Dinamômetro")
             .navigationBarTitleDisplayMode(.inline)
