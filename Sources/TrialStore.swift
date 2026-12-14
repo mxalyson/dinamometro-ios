@@ -18,6 +18,27 @@ struct Trial: Identifiable, Codable {
     }
 }
 
+struct TestSummary: Identifiable {
+    var id: String { test }
+    let test: String
+    let right: Double?
+    let left: Double?
+    let bodyWeight: Double?
+
+    var asymmetry: Double? {
+        guard let r = right, let l = left, max(r, l) > 0 else { return nil }
+        return (1 - min(r, l) / max(r, l)) * 100
+    }
+    var weakSide: String? {
+        guard let r = right, let l = left, r != l else { return nil }
+        return r < l ? "D" : "E"
+    }
+    func nPerKg(_ kg: Double?) -> Double? {
+        guard let kg, let bw = bodyWeight, bw > 0 else { return nil }
+        return kg * Trial.g / bw
+    }
+}
+
 struct Deficit: Identifiable {
     var id: String { test }
     let test: String
@@ -76,6 +97,27 @@ final class TrialStore: ObservableObject {
             .filter { $0.value.0 > 0 && $0.value.1 > 0 }
             .map { Deficit(test: $0.key, right: $0.value.0, left: $0.value.1) }
             .sorted { $0.test < $1.test }
+    }
+
+    /// Data da sessão mais recente do paciente.
+    func lastSessionDate(for patient: String) -> Date? {
+        trials(for: patient).map(\.date).max()
+    }
+
+    /// Melhor pico por teste e lado, na sessão mais recente (mesmo dia).
+    func summaries(for patient: String) -> [TestSummary] {
+        guard let day = lastSessionDate(for: patient) else { return [] }
+        let cal = Calendar.current
+        let list = trials(for: patient).filter { cal.isDate($0.date, inSameDayAs: day) }
+        var tests: [String] = []
+        for t in list where !tests.contains(t.test) { tests.append(t.test) }
+        tests.sort { (testOptions.firstIndex(of: $0) ?? 99) < (testOptions.firstIndex(of: $1) ?? 99) }
+        return tests.map { name in
+            let r = list.filter { $0.test == name && $0.side == "D" }.map(\.peak).max()
+            let l = list.filter { $0.test == name && $0.side == "E" }.map(\.peak).max()
+            let bw = list.first { $0.test == name && $0.bodyWeight != nil }?.bodyWeight
+            return TestSummary(test: name, right: r, left: l, bodyWeight: bw)
+        }
     }
 
     func csvFile() -> URL {

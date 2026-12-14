@@ -32,6 +32,8 @@ let testOptions = [
     "RE ombro", "RI ombro", "Abdução ombro", "Flexão plantar", "Preensão palmar"
 ]
 
+enum Route: Hashable { case summary, settings }
+
 struct ContentView: View {
     @StateObject private var scale = ScaleManager()
     @StateObject private var store = TrialStore()
@@ -46,13 +48,15 @@ struct ContentView: View {
     @State private var showShare = false
     @State private var confirmClear = false
     @State private var showDebug = false
+    @State private var path: [Route] = []
+    @ObservedObject private var logo = LogoStore.shared
 
     private var bodyWeight: Double? {
         Double(bodyWeightText.replacingOccurrences(of: ",", with: "."))
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(spacing: 14) {
@@ -72,12 +76,38 @@ struct ContentView: View {
                     }
                 }
             }
+            .background(Color(.systemGroupedBackground))
             .navigationTitle("Dinamômetro")
             .navigationBarTitleDisplayMode(.inline)
             .scrollDismissesKeyboard(.interactively)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    if let img = logo.image {
+                        Image(uiImage: img).resizable().scaledToFit().frame(height: 28)
+                    }
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button { path.append(.settings) } label: { Image(systemName: "gearshape") }
+                }
+            }
+            .navigationDestination(for: Route.self) { r in
+                switch r {
+                case .summary: SummaryView(store: store, patient: currentPatient)
+                case .settings: SettingsView()
+                }
+            }
         }
+        .tint(Theme.brand)
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
+            let args = ProcessInfo.processInfo.arguments
+            if args.contains("-showSummary") { path = [.summary] }
+            if args.contains("-exportDemoPDF") {
+                let dest = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                    .appendingPathComponent("relatorio_demo.pdf")
+                _ = ReportBuilder.makePDF(patient: currentPatient, date: Date(),
+                                          summaries: store.summaries(for: currentPatient), to: dest)
+            }
             let r = rec
             scale.onSample = { [weak r] t, kg in r?.feed(t: t, kg: kg) }
         }
@@ -92,11 +122,13 @@ struct ContentView: View {
         VStack(spacing: 8) {
             Text(scale.status)
                 .font(.footnote)
-                .foregroundStyle(scale.connected ? .green : .secondary)
+                .foregroundStyle(scale.connected ? Theme.good : .secondary)
 
             Text(String(format: "%.1f", scale.current))
-                .font(.system(size: 72, weight: .bold, design: .rounded))
+                .font(.system(size: 76, weight: .bold, design: .rounded))
+                .foregroundStyle(Theme.brand)
                 .monospacedDigit()
+                .contentTransition(.numericText())
             Text(String(format: "kgf · %.1f Hz", scale.hz))
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
@@ -117,8 +149,7 @@ struct ContentView: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .padding()
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .card()
     }
 
     private func stat(_ value: String, _ label: String) -> some View {
@@ -133,13 +164,18 @@ struct ContentView: View {
 
     private var chartCard: some View {
         Chart(scale.samples) {
+            AreaMark(x: .value("Tempo (s)", $0.t), y: .value("kgf", $0.kg))
+                .interpolationMethod(.monotone)
+                .foregroundStyle(LinearGradient(colors: [Theme.brand.opacity(0.35), Theme.brand.opacity(0.02)],
+                                                startPoint: .top, endPoint: .bottom))
             LineMark(x: .value("Tempo (s)", $0.t), y: .value("kgf", $0.kg))
                 .interpolationMethod(.monotone)
+                .foregroundStyle(Theme.brand)
+                .lineStyle(StrokeStyle(lineWidth: 2.5))
         }
         .chartXAxis(.hidden)
         .frame(height: 170)
-        .padding()
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .card()
     }
 
     // MARK: - Configuração do teste
@@ -173,11 +209,10 @@ struct ContentView: View {
                     .padding(.vertical, 6)
             }
             .buttonStyle(.borderedProminent)
-            .tint(rec.active ? .red : .blue)
+            .tint(rec.active ? Theme.bad : Theme.brand)
             .disabled(rec.active || !scale.connected)
         }
-        .padding()
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .card()
     }
 
     private func record() {
@@ -234,14 +269,16 @@ struct ContentView: View {
                 Divider()
             }
 
-            let defs = store.deficits(for: currentPatient)
-            if !defs.isEmpty {
-                Text("Assimetria D/E (melhor tentativa)").font(.subheadline.bold())
-                ForEach(defs) { d in
-                    Text(String(format: "%@: déficit %.1f%% no lado %@", d.test, d.percent, d.weakSide))
-                        .foregroundStyle(d.percent > 15 ? .orange : .green)
-                }
+            Button {
+                path.append(.summary)
+            } label: {
+                Label("Ver resumo e exportar relatório", systemImage: "figure.stand")
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
             }
+            .buttonStyle(.borderedProminent)
+            .tint(Theme.brand)
+            .disabled(list.isEmpty)
 
             HStack {
                 Button("Exportar CSV") {
@@ -262,8 +299,7 @@ struct ContentView: View {
             Text("Toque e segure numa tentativa para apagá-la.")
                 .font(.caption2).foregroundStyle(.secondary)
         }
-        .padding()
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .card()
     }
 
     // MARK: - Diagnóstico
@@ -274,8 +310,7 @@ struct ContentView: View {
                 .font(.system(.caption, design: .monospaced))
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding()
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .card()
     }
 }
 
