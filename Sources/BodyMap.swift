@@ -20,6 +20,19 @@ enum TestMuscles {
         }
     }
 
+    static let handsFeetFront: [[CGPoint]] = [
+        [CGPoint(x: -0.5, y: 99.5), CGPoint(x: 5.5, y: 101.5), CGPoint(x: 6.5, y: 108), CGPoint(x: 4, y: 113),
+         CGPoint(x: 0.5, y: 112.5), CGPoint(x: -2, y: 106)],
+        [CGPoint(x: 23, y: 194.5), CGPoint(x: 35, y: 194.5), CGPoint(x: 36.5, y: 200.5), CGPoint(x: 33, y: 205),
+         CGPoint(x: 24, y: 205), CGPoint(x: 21.5, y: 200.5)]
+    ]
+    static let handsFeetBack: [[CGPoint]] = [
+        [CGPoint(x: -0.5, y: 105), CGPoint(x: 5.5, y: 108.5), CGPoint(x: 6.5, y: 115), CGPoint(x: 4, y: 120),
+         CGPoint(x: 0.5, y: 119.5), CGPoint(x: -2, y: 113)],
+        [CGPoint(x: 25, y: 202), CGPoint(x: 35, y: 202), CGPoint(x: 36.5, y: 207), CGPoint(x: 34, y: 210),
+         CGPoint(x: 26, y: 210), CGPoint(x: 23.5, y: 207)]
+    ]
+
     /// Glúteo médio: região súpero-lateral do glúteo (vista posterior, lado esquerdo da tela).
     static let gluteMed: [CGPoint] = [
         CGPoint(x: 30.0, y: 100.0), CGPoint(x: 37.5, y: 97.5), CGPoint(x: 44.0, y: 100.5),
@@ -62,9 +75,11 @@ struct BodyFigure: View {
     var body: some View {
         VStack(spacing: 4) {
             Canvas { ctx, size in
-                let s = min(size.width / 100, size.height / 200)
-                let ox = (size.width - 100 * s) / 2
-                let oy = (size.height - 200 * s) / 2
+                // Área de desenho: x de -4 a 104, y de 0 a 212 (inclui mãos e pés)
+                let vw: CGFloat = 108, vh: CGFloat = 212
+                let s = min(size.width / vw, size.height / vh)
+                let ox = (size.width - vw * s) / 2 + 4 * s
+                let oy = (size.height - vh * s) / 2
                 func path(_ pts: [CGPoint], mirror: Bool = false) -> Path {
                     var p = Path()
                     let mapped = pts.map { pt in
@@ -76,6 +91,17 @@ struct BodyFigure: View {
                 }
                 // Frente: lado direito do paciente fica à esquerda da tela. Costas: o contrário.
                 func screenLeft(_ side: String) -> Bool { front ? side == "D" : side == "E" }
+
+                // Mãos e pés (iguais nas duas vistas)
+                for mirror in [false, true] {
+                    for part in (front ? TestMuscles.handsFeetFront : TestMuscles.handsFeetBack) {
+                        let p = path(part, mirror: mirror)
+                        ctx.fill(p, with: .color(Theme.figure))
+                        ctx.stroke(p, with: .color(.white), lineWidth: max(0.6, 0.35 * s))
+                    }
+                }
+                // Corta o tendão que passa do tornozelo na vista de costas
+                ctx.clip(to: Path(CGRect(x: 0, y: 0, width: size.width, height: oy + 202 * s)))
 
                 let polys = front ? MuscleData.front : MuscleData.back
                 for m in polys {

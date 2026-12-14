@@ -65,10 +65,10 @@ jobs:
           shoot 1-tela-inicial-claro ""
           shoot 2-resultados-claro -showResults
           shoot 3-resumo -showSummary
-          shoot 4-pdf-gerado -exportDemoPDF
+          shoot 4-ultima-tentativa -showLastTrial
+          shoot 6-pdf-gerado -exportDemoPDF
           DATA=$(xcrun simctl get_app_container "$UDID" $BID data)
-          cp "$DATA/Documents/relatorio_demo.pdf" shots/relatorio_demo.pdf || true
-          qlmanage -t -s 1600 -o shots shots/relatorio_demo.pdf || true
+          cp "$DATA"/Documents/relatorio_* shots/ || true
           xcrun simctl ui "$UDID" appearance dark
           shoot 5-tela-inicial-escuro ""
       - uses: actions/upload-artifact@v4

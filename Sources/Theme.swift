@@ -6,6 +6,7 @@ enum Theme {
     static let good = Color(red: 0.17, green: 0.71, blue: 0.45)
     static let warn = Color(red: 0.96, green: 0.65, blue: 0.14)
     static let bad = Color(red: 0.90, green: 0.28, blue: 0.30)
+    static let leftColor = Color(red: 0.95, green: 0.55, blue: 0.20)
     static let figure = Color(white: 0.80)
     static let figureLine = Color(white: 0.68)
 

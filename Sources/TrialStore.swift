@@ -18,12 +18,26 @@ struct Trial: Identifiable, Codable {
     }
 }
 
+/// Dados clínicos opcionais do paciente (aparecem no relatório).
+struct PatientInfo: Codable {
+    var age = ""
+    var sex = ""
+    var dominance = ""
+    var diagnosis = ""
+    var notes = ""
+}
+
 struct TestSummary: Identifiable {
     var id: String { test }
     let test: String
-    let right: Double?
-    let left: Double?
+    let rightTrials: [Trial]
+    let leftTrials: [Trial]
     let bodyWeight: Double?
+
+    var right: Double? { rightTrials.map(\.peak).max() }
+    var left: Double? { leftTrials.map(\.peak).max() }
+    var bestRight: Trial? { rightTrials.max { $0.peak < $1.peak } }
+    var bestLeft: Trial? { leftTrials.max { $0.peak < $1.peak } }
 
     var asymmetry: Double? {
         guard let r = right, let l = left, max(r, l) > 0 else { return nil }
@@ -37,40 +51,61 @@ struct TestSummary: Identifiable {
         guard let kg, let bw = bodyWeight, bw > 0 else { return nil }
         return kg * Trial.g / bw
     }
+    func mean(_ side: String) -> Double? {
+        let v = (side == "D" ? rightTrials : leftTrials).map(\.peak)
+        return v.isEmpty ? nil : v.reduce(0, +) / Double(v.count)
+    }
+    /// Coeficiente de variação entre tentativas (%), quando há 2+.
+    func cv(_ side: String) -> Double? {
+        let v = (side == "D" ? rightTrials : leftTrials).map(\.peak)
+        guard v.count >= 2, let m = mean(side), m > 0 else { return nil }
+        let sd = sqrt(v.map { ($0 - m) * ($0 - m) }.reduce(0, +) / Double(v.count - 1))
+        return sd / m * 100
+    }
 }
 
-struct Deficit: Identifiable {
+struct RatioRow: Identifiable {
+    var id: String { name }
+    let name: String
+    let right: Double?
+    let left: Double?
+}
+
+struct EvolutionRow: Identifiable {
     var id: String { test }
     let test: String
-    let right: Double
-    let left: Double
-    var percent: Double { (1 - min(right, left) / max(right, left)) * 100 }
-    var weakSide: String { right < left ? "D" : "E" }
+    let prevRight: Double?, curRight: Double?
+    let prevLeft: Double?, curLeft: Double?
+    func delta(_ prev: Double?, _ cur: Double?) -> Double? {
+        guard let p = prev, let c = cur, p > 0 else { return nil }
+        return (c - p) / p * 100
+    }
 }
 
 final class TrialStore: ObservableObject {
     @Published var trials: [Trial] = [] {
         didSet { save() }
     }
+    @Published var patients: [String: PatientInfo] = [:] {
+        didSet { savePatients() }
+    }
 
-    private let url = FileManager.default
-        .urls(for: .documentDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("trials.json")
+    private let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    private var url: URL { docs.appendingPathComponent("trials.json") }
+    private var pURL: URL { docs.appendingPathComponent("patients.json") }
 
     init() {
         if ScaleManager.isDemo {
-            let n = UserDefaults.standard.string(forKey: "patient") ?? "Paciente"
-            let data: [(String, String, Double)] = [
-                ("Abdução quadril", "D", 21.8), ("Abdução quadril", "E", 17.4),
-                ("Extensão joelho", "D", 38.2), ("Extensão joelho", "E", 36.9),
-                ("RE ombro", "D", 11.3), ("RE ombro", "E", 10.8)
-            ]
-            trials = data.map { Trial(patient: n, test: $0.0, side: $0.1, peak: $0.2, bodyWeight: 62, curve: []) }
+            loadDemo()
             return
         }
         if let d = try? Data(contentsOf: url),
            let t = try? JSONDecoder().decode([Trial].self, from: d) {
             trials = t
+        }
+        if let d = try? Data(contentsOf: pURL),
+           let p = try? JSONDecoder().decode([String: PatientInfo].self, from: d) {
+            patients = p
         }
     }
 
@@ -81,42 +116,81 @@ final class TrialStore: ObservableObject {
         }
     }
 
+    private func savePatients() {
+        if ScaleManager.isDemo { return }
+        if let d = try? JSONEncoder().encode(patients) {
+            try? d.write(to: pURL, options: .atomic)
+        }
+    }
+
+    func info(_ patient: String) -> PatientInfo { patients[patient] ?? PatientInfo() }
+    func setInfo(_ patient: String, _ i: PatientInfo) { patients[patient] = i }
+
     func trials(for patient: String) -> [Trial] {
         trials.filter { $0.patient == patient }
     }
 
-    /// Melhor pico D vs E por teste, para um paciente.
-    func deficits(for patient: String) -> [Deficit] {
-        var best: [String: (Double, Double)] = [:]
-        for t in trials(for: patient) {
-            var v = best[t.test] ?? (0, 0)
-            if t.side == "D" { v.0 = max(v.0, t.peak) } else { v.1 = max(v.1, t.peak) }
-            best[t.test] = v
+    /// Dias de sessão do paciente, do mais recente para o mais antigo.
+    func sessionDays(for patient: String) -> [Date] {
+        let cal = Calendar.current
+        var days: [Date] = []
+        for t in trials(for: patient).sorted(by: { $0.date > $1.date }) {
+            if !days.contains(where: { cal.isDate($0, inSameDayAs: t.date) }) { days.append(t.date) }
         }
-        return best
-            .filter { $0.value.0 > 0 && $0.value.1 > 0 }
-            .map { Deficit(test: $0.key, right: $0.value.0, left: $0.value.1) }
-            .sorted { $0.test < $1.test }
+        return days
     }
 
-    /// Data da sessão mais recente do paciente.
-    func lastSessionDate(for patient: String) -> Date? {
-        trials(for: patient).map(\.date).max()
-    }
+    func lastSessionDate(for patient: String) -> Date? { sessionDays(for: patient).first }
 
-    /// Melhor pico por teste e lado, na sessão mais recente (mesmo dia).
-    func summaries(for patient: String) -> [TestSummary] {
-        guard let day = lastSessionDate(for: patient) else { return [] }
+    func summaries(for patient: String, on day: Date? = nil) -> [TestSummary] {
+        guard let day = day ?? lastSessionDate(for: patient) else { return [] }
         let cal = Calendar.current
         let list = trials(for: patient).filter { cal.isDate($0.date, inSameDayAs: day) }
+            .sorted { $0.date < $1.date }
         var tests: [String] = []
         for t in list where !tests.contains(t.test) { tests.append(t.test) }
         tests.sort { (testOptions.firstIndex(of: $0) ?? 99) < (testOptions.firstIndex(of: $1) ?? 99) }
         return tests.map { name in
-            let r = list.filter { $0.test == name && $0.side == "D" }.map(\.peak).max()
-            let l = list.filter { $0.test == name && $0.side == "E" }.map(\.peak).max()
-            let bw = list.first { $0.test == name && $0.bodyWeight != nil }?.bodyWeight
-            return TestSummary(test: name, right: r, left: l, bodyWeight: bw)
+            TestSummary(test: name,
+                        rightTrials: list.filter { $0.test == name && $0.side == "D" },
+                        leftTrials: list.filter { $0.test == name && $0.side == "E" },
+                        bodyWeight: list.last { $0.bodyWeight != nil }?.bodyWeight)
+        }
+    }
+
+    /// Resumo da sessão anterior à mais recente (para evolução).
+    func previousSummaries(for patient: String) -> (Date, [TestSummary])? {
+        let days = sessionDays(for: patient)
+        guard days.count >= 2 else { return nil }
+        return (days[1], summaries(for: patient, on: days[1]))
+    }
+
+    static let ratioPairs: [(String, String, String)] = [
+        ("Isquiotibiais/Quadríceps (I/Q)", "Flexão joelho", "Extensão joelho"),
+        ("RE/RI de ombro", "RE ombro", "RI ombro"),
+        ("Abdutores/Adutores de quadril", "Abdução quadril", "Adução quadril"),
+        ("RE/RI de quadril", "RE quadril", "RI quadril"),
+        ("Extensores/Flexores de quadril", "Extensão quadril", "Flexão quadril")
+    ]
+
+    static func ratios(_ list: [TestSummary]) -> [RatioRow] {
+        ratioPairs.compactMap { name, num, den in
+            guard let n = list.first(where: { $0.test == num }),
+                  let d = list.first(where: { $0.test == den }) else { return nil }
+            func r(_ a: Double?, _ b: Double?) -> Double? {
+                guard let a, let b, b > 0 else { return nil }
+                return a / b
+            }
+            let row = RatioRow(name: name, right: r(n.right, d.right), left: r(n.left, d.left))
+            return (row.right == nil && row.left == nil) ? nil : row
+        }
+    }
+
+    static func evolution(current: [TestSummary], previous: [TestSummary]) -> [EvolutionRow] {
+        current.compactMap { c in
+            guard let p = previous.first(where: { $0.test == c.test }) else { return nil }
+            return EvolutionRow(test: c.test, prevRight: p.right, curRight: c.right,
+                                prevLeft: p.left, curLeft: c.left)
         }
     }
 
@@ -134,5 +208,49 @@ final class TrialStore: ObservableObject {
         let out = FileManager.default.temporaryDirectory.appendingPathComponent("dinamometria.csv")
         try? s.write(to: out, atomically: true, encoding: .utf8)
         return out
+    }
+
+    // MARK: - Demonstração (simulador / capturas de tela)
+
+    private func loadDemo() {
+        let n = UserDefaults.standard.string(forKey: "patient") ?? "Paciente"
+        func curve(_ peak: Double) -> [[Double]] {
+            stride(from: 0.0, through: 5.0, by: 1.0 / 7.0).map { t in
+                let rise = min(1, t / 1.1)
+                let fall = t > 4.2 ? max(0, 1 - (t - 4.2) / 0.6) : 1
+                return [t, peak * sin(rise * .pi / 2) * fall * (0.97 + 0.03 * sin(t * 7))]
+            }
+        }
+        let now = Date()
+        let before = Calendar.current.date(byAdding: .day, value: -21, to: now) ?? now
+        let today: [(String, String, [Double])] = [
+            ("Abdução quadril", "D", [21.1, 21.8, 21.5]), ("Abdução quadril", "E", [16.9, 17.4, 17.0]),
+            ("Adução quadril", "D", [19.6, 20.3]), ("Adução quadril", "E", [18.8, 19.5]),
+            ("Extensão joelho", "D", [37.5, 38.2, 37.9]), ("Extensão joelho", "E", [36.1, 36.9, 36.4]),
+            ("Flexão joelho", "D", [21.0, 21.6]), ("Flexão joelho", "E", [18.2, 18.9]),
+            ("RE ombro", "D", [11.0, 11.3]), ("RE ombro", "E", [10.5, 10.8]),
+            ("RI ombro", "D", [15.2, 15.6]), ("RI ombro", "E", [15.0, 15.3]),
+            ("Flexão plantar", "D", [42.0, 43.1]), ("Flexão plantar", "E", [38.5, 39.0])
+        ]
+        let past: [(String, String, Double)] = [
+            ("Abdução quadril", "D", 20.4), ("Abdução quadril", "E", 14.9),
+            ("Extensão joelho", "D", 36.0), ("Extensão joelho", "E", 32.2),
+            ("Flexão joelho", "D", 20.1), ("Flexão joelho", "E", 16.0)
+        ]
+        var out: [Trial] = []
+        for (test, side, peak) in past {
+            out.append(Trial(date: before, patient: n, test: test, side: side, peak: peak,
+                             bodyWeight: 62, curve: curve(peak)))
+        }
+        for (test, side, peaks) in today {
+            for p in peaks {
+                out.append(Trial(date: now, patient: n, test: test, side: side, peak: p,
+                                 bodyWeight: 62, curve: curve(p)))
+            }
+        }
+        trials = out
+        patients = [n: PatientInfo(age: "34", sex: "Feminino", dominance: "Direito",
+                                   diagnosis: "Dor patelofemoral à esquerda",
+                                   notes: "Reavaliação após 3 semanas de fortalecimento. Manter foco em abdutores e extensores do quadril à esquerda.")]
     }
 }

@@ -5,8 +5,8 @@ import UIKit
 final class Recorder: ObservableObject {
     @Published var active = false
     @Published var remaining = 0
-    private(set) var peak: Double = 0
-    private(set) var curve: [[Double]] = []
+    @Published private(set) var peak: Double = 0
+    @Published private(set) var curve: [[Double]] = []
     private var t0: Double?
 
     func begin() {
@@ -63,6 +63,7 @@ struct ContentView: View {
                         liveCard
                         chartCard
                         setupCard
+                        recordCard
                         resultsCard.id("results")
                         debugCard
                     }
@@ -102,11 +103,19 @@ struct ContentView: View {
             UIApplication.shared.isIdleTimerDisabled = true
             let args = ProcessInfo.processInfo.arguments
             if args.contains("-showSummary") { path = [.summary] }
+            if args.contains("-showLastTrial") {
+                lastTrial = store.trials.last { $0.test == "Abdução quadril" && $0.side == "E" }
+            }
             if args.contains("-exportDemoPDF") {
                 let dest = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
                     .appendingPathComponent("relatorio_demo.pdf")
-                _ = ReportBuilder.makePDF(patient: currentPatient, date: Date(),
-                                          summaries: store.summaries(for: currentPatient), to: dest)
+                _ = ReportBuilder.makePDF(ReportData(patient: currentPatient,
+                                                     date: store.lastSessionDate(for: currentPatient) ?? Date(),
+                                                     info: store.info(currentPatient),
+                                                     summaries: store.summaries(for: currentPatient),
+                                                     previous: store.previousSummaries(for: currentPatient),
+                                                     logo: LogoStore.shared.image), to: dest,
+                                          pngDir: dest.deletingLastPathComponent())
             }
             let r = rec
             scale.onSample = { [weak r] t, kg in r?.feed(t: t, kg: kg) }
@@ -163,6 +172,10 @@ struct ContentView: View {
     // MARK: - Gráfico
 
     private var chartCard: some View {
+        let t1 = scale.samples.last?.t ?? 10
+        let yMax = max(5, (scale.samples.map(\.kg).max() ?? 0) * 1.2)
+        return VStack(alignment: .leading, spacing: 6) {
+        Text("Força ao vivo (últimos 10 s)").font(.caption).foregroundStyle(.secondary)
         Chart(scale.samples) {
             AreaMark(x: .value("Tempo (s)", $0.t), y: .value("kgf", $0.kg))
                 .interpolationMethod(.monotone)
@@ -173,9 +186,46 @@ struct ContentView: View {
                 .foregroundStyle(Theme.brand)
                 .lineStyle(StrokeStyle(lineWidth: 2.5))
         }
+        .chartXScale(domain: (t1 - 10)...t1)
+        .chartYScale(domain: 0...yMax)
         .chartXAxis(.hidden)
         .frame(height: 170)
+        }
         .card()
+    }
+
+    // MARK: - Curva da gravação
+
+    @State private var lastTrial: Trial?
+
+    @ViewBuilder
+    private var recordCard: some View {
+        if rec.active {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Label("Gravando \(test) · \(side)", systemImage: "record.circle")
+                        .font(.subheadline.bold()).foregroundStyle(Theme.bad)
+                    Spacer()
+                    Text("\(rec.remaining) s").font(.title3.bold()).monospacedDigit()
+                }
+                CurveChart(series: [.init(name: side, curve: rec.curve, color: Theme.brand)],
+                           duration: Double(duration), peak: rec.peak)
+                    .frame(height: 200)
+            }
+            .card()
+        } else if let t = lastTrial {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Última tentativa: \(t.test) · \(t.side)").font(.subheadline.bold())
+                    Spacer()
+                    Text("\(Fmt.kg(t.peak)) kgf").font(.title3.bold()).foregroundStyle(Theme.brand)
+                }
+                CurveChart(series: [.init(name: t.side, curve: t.curve, color: Theme.brand)],
+                           duration: Double(duration), peak: t.peak)
+                    .frame(height: 200)
+            }
+            .card()
+        }
     }
 
     // MARK: - Configuração do teste
@@ -187,6 +237,24 @@ struct ContentView: View {
             TextField("Peso corporal (kg)", text: $bodyWeightText)
                 .keyboardType(.decimalPad)
                 .textFieldStyle(.roundedBorder)
+
+            DisclosureGroup("Dados clínicos (opcional)") {
+                VStack(spacing: 8) {
+                    TextField("Idade", text: infoBinding(\.age))
+                        .keyboardType(.numberPad)
+                        .textFieldStyle(.roundedBorder)
+                    Picker("Sexo", selection: infoBinding(\.sex)) {
+                        Text("–").tag(""); Text("Feminino").tag("Feminino"); Text("Masculino").tag("Masculino")
+                    }
+                    Picker("Membro dominante", selection: infoBinding(\.dominance)) {
+                        Text("–").tag(""); Text("Direito").tag("Direito"); Text("Esquerdo").tag("Esquerdo")
+                    }
+                    TextField("Diagnóstico / queixa", text: infoBinding(\.diagnosis), axis: .vertical)
+                        .textFieldStyle(.roundedBorder)
+                }
+                .padding(.top, 6)
+            }
+            .font(.subheadline)
 
             Picker("Teste", selection: $test) {
                 ForEach(testOptions, id: \.self) { Text($0) }
@@ -215,6 +283,16 @@ struct ContentView: View {
         .card()
     }
 
+    private func infoBinding(_ kp: WritableKeyPath<PatientInfo, String>) -> Binding<String> {
+        Binding(
+            get: { store.info(currentPatient)[keyPath: kp] },
+            set: { v in
+                var i = store.info(currentPatient)
+                i[keyPath: kp] = v
+                store.setInfo(currentPatient, i)
+            })
+    }
+
     private func record() {
         rec.begin()
         rec.remaining = duration
@@ -224,9 +302,11 @@ struct ContentView: View {
                 timer.invalidate()
                 rec.end()
                 let name = patient.trimmingCharacters(in: .whitespaces)
-                store.trials.insert(Trial(patient: name.isEmpty ? "Sem nome" : name,
-                                          test: test, side: side, peak: rec.peak,
-                                          bodyWeight: bodyWeight, curve: rec.curve), at: 0)
+                let t = Trial(patient: name.isEmpty ? "Sem nome" : name,
+                              test: test, side: side, peak: rec.peak,
+                              bodyWeight: bodyWeight, curve: rec.curve)
+                store.trials.insert(t, at: 0)
+                lastTrial = t
             }
         }
     }

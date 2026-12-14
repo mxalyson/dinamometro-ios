@@ -72,6 +72,16 @@ struct SummaryView: View {
     @State private var showShare = false
     @State private var working = false
 
+    private var notesBinding: Binding<String> {
+        Binding(get: { store.info(patient).notes },
+                set: { v in var i = store.info(patient); i.notes = v; store.setInfo(patient, i) })
+    }
+
+    private func pct(_ v: Double?) -> String {
+        guard let v else { return "–" }
+        return String(format: "%+.0f%%", v)
+    }
+
     var body: some View {
         let list = store.summaries(for: patient)
         let date = store.lastSessionDate(for: patient)
@@ -98,12 +108,65 @@ struct SummaryView: View {
                     .card()
 
                     ForEach(list) { s in
-                        AsymmetryCard(s: s).card()
+                        VStack(alignment: .leading, spacing: 10) {
+                            AsymmetryCard(s: s)
+                            CurveChart(series: [
+                                s.bestRight.map { CurveChart.Series(name: "Dir", curve: $0.curve, color: Theme.brand) },
+                                s.bestLeft.map { CurveChart.Series(name: "Esq", curve: $0.curve, color: Theme.leftColor) }
+                            ].compactMap { $0 })
+                            .frame(height: 140)
+                        }
+                        .card()
                     }
+
+                    let ratios = TrialStore.ratios(list)
+                    if !ratios.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Razões agonista/antagonista").font(.headline)
+                            ForEach(ratios) { r in
+                                HStack {
+                                    Text(r.name).font(.subheadline)
+                                    Spacer()
+                                    Text("D \(r.right.map { String(format: "%.2f", $0) } ?? "–")  ·  E \(r.left.map { String(format: "%.2f", $0) } ?? "–")")
+                                        .font(.subheadline.monospacedDigit())
+                                }
+                            }
+                        }
+                        .card()
+                    }
+
+                    if let prev = store.previousSummaries(for: patient) {
+                        let evo = TrialStore.evolution(current: list, previous: prev.1)
+                        if !evo.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Evolução desde \(Fmt.date.string(from: prev.0))").font(.headline)
+                                ForEach(evo) { e in
+                                    HStack {
+                                        Text(e.test).font(.subheadline)
+                                        Spacer()
+                                        Text("D \(pct(e.delta(e.prevRight, e.curRight)))  ·  E \(pct(e.delta(e.prevLeft, e.curLeft)))")
+                                            .font(.subheadline.monospacedDigit())
+                                    }
+                                }
+                            }
+                            .card()
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Observações (vão no relatório)").font(.headline)
+                        TextField("Conduta, orientações, plano...", text: notesBinding, axis: .vertical)
+                            .lineLimit(3...8)
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    .card()
 
                     Button {
                         working = true
-                        shareURL = ReportBuilder.makePDF(patient: patient, date: date ?? Date(), summaries: list)
+                        shareURL = ReportBuilder.makePDF(ReportData(
+                            patient: patient, date: date ?? Date(), info: store.info(patient),
+                            summaries: list, previous: store.previousSummaries(for: patient),
+                            logo: LogoStore.shared.image))
                         working = false
                         showShare = shareURL != nil
                     } label: {
