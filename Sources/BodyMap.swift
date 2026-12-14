@@ -85,6 +85,7 @@ struct BodyFigure: View {
     let highlights: [Highlight]
 
     var body: some View {
+        VStack(spacing: 4) {
         Canvas { ctx, size in
             let s = min(size.width / 200, size.height / 420)
             let ox = (size.width - 200 * s) / 2
@@ -133,7 +134,6 @@ struct BodyFigure: View {
                 ctx.fill(p, with: .color(h.color.opacity(h.strong ? 0.95 : 0.45)))
             }
         }
-        .overlay(alignment: .bottom) {
             HStack {
                 Text(front ? "D" : "E")
                 Spacer()
