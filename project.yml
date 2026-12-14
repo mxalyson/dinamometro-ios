@@ -1,0 +1,30 @@
+name: Dinamometro
+options:
+  bundleIdPrefix: com.alysontavares
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  Dinamometro:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    info:
+      path: Sources/Info.plist
+      properties:
+        CFBundleDisplayName: Dinamômetro
+        CFBundleShortVersionString: "1.0"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSBluetoothAlwaysUsageDescription: "O app usa o Bluetooth para ler a força da balança dinamômetro."
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.alysontavares.dinamometro
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        CODE_SIGNING_ALLOWED: "NO"
+schemes:
+  Dinamometro:
+    build:
+      targets:
+        Dinamometro: all

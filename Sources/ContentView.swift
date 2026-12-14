@@ -1,0 +1,279 @@
+import SwiftUI
+import Charts
+import UIKit
+
+final class Recorder: ObservableObject {
+    @Published var active = false
+    @Published var remaining = 0
+    private(set) var peak: Double = 0
+    private(set) var curve: [[Double]] = []
+    private var t0: Double?
+
+    func begin() {
+        peak = 0
+        curve = []
+        t0 = nil
+        active = true
+    }
+
+    func feed(t: Double, kg: Double) {
+        guard active else { return }
+        if t0 == nil { t0 = t }
+        curve.append([t - (t0 ?? t), kg])
+        if kg > peak { peak = kg }
+    }
+
+    func end() { active = false }
+}
+
+let testOptions = [
+    "Abdução quadril", "Adução quadril", "Extensão quadril", "Flexão quadril",
+    "RE quadril", "RI quadril", "Extensão joelho", "Flexão joelho",
+    "RE ombro", "RI ombro", "Abdução ombro", "Flexão plantar", "Preensão palmar"
+]
+
+struct ContentView: View {
+    @StateObject private var scale = ScaleManager()
+    @StateObject private var store = TrialStore()
+    @StateObject private var rec = Recorder()
+
+    @AppStorage("patient") private var patient = ""
+    @AppStorage("bodyWeight") private var bodyWeightText = ""
+    @State private var test = testOptions[0]
+    @State private var side = "D"
+    @State private var duration = 5
+    @State private var shareURL: URL?
+    @State private var showShare = false
+    @State private var confirmClear = false
+    @State private var showDebug = false
+
+    private var bodyWeight: Double? {
+        Double(bodyWeightText.replacingOccurrences(of: ",", with: "."))
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 14) {
+                    liveCard
+                    chartCard
+                    setupCard
+                    resultsCard
+                    debugCard
+                }
+                .padding()
+            }
+            .navigationTitle("Dinamômetro")
+            .navigationBarTitleDisplayMode(.inline)
+            .scrollDismissesKeyboard(.interactively)
+        }
+        .onAppear {
+            UIApplication.shared.isIdleTimerDisabled = true
+            let r = rec
+            scale.onSample = { [weak r] t, kg in r?.feed(t: t, kg: kg) }
+        }
+        .sheet(isPresented: $showShare) {
+            if let url = shareURL { ActivityView(items: [url]) }
+        }
+    }
+
+    // MARK: - Leitura ao vivo
+
+    private var liveCard: some View {
+        VStack(spacing: 8) {
+            Text(scale.status)
+                .font(.footnote)
+                .foregroundStyle(scale.connected ? .green : .secondary)
+
+            Text(String(format: "%.1f", scale.current))
+                .font(.system(size: 72, weight: .bold, design: .rounded))
+                .monospacedDigit()
+            Text(String(format: "kgf · %.1f Hz", scale.hz))
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+
+            HStack {
+                stat(String(format: "%.1f", scale.peak), "Pico kgf")
+                stat(String(format: "%.0f", scale.peak * Trial.g), "Pico N")
+                stat(bodyWeight.map { String(format: "%.2f", scale.peak * Trial.g / $0) } ?? "–", "N/kg")
+            }
+
+            HStack {
+                Button("Tarar") { scale.doTare() }
+                    .buttonStyle(.bordered)
+                Button("Zerar pico") { scale.resetPeak() }
+                    .buttonStyle(.bordered)
+                Button("Reconectar") { scale.startScan() }
+                    .buttonStyle(.bordered)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding()
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func stat(_ value: String, _ label: String) -> some View {
+        VStack {
+            Text(value).font(.title3.bold()).monospacedDigit()
+            Text(label).font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    // MARK: - Gráfico
+
+    private var chartCard: some View {
+        Chart(scale.samples) {
+            LineMark(x: .value("Tempo (s)", $0.t), y: .value("kgf", $0.kg))
+                .interpolationMethod(.monotone)
+        }
+        .chartXAxis(.hidden)
+        .frame(height: 170)
+        .padding()
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    // MARK: - Configuração do teste
+
+    private var setupCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            TextField("Paciente", text: $patient)
+                .textFieldStyle(.roundedBorder)
+            TextField("Peso corporal (kg)", text: $bodyWeightText)
+                .keyboardType(.decimalPad)
+                .textFieldStyle(.roundedBorder)
+
+            Picker("Teste", selection: $test) {
+                ForEach(testOptions, id: \.self) { Text($0) }
+            }
+            .pickerStyle(.menu)
+
+            Picker("Lado", selection: $side) {
+                Text("Direito").tag("D")
+                Text("Esquerdo").tag("E")
+            }
+            .pickerStyle(.segmented)
+
+            Stepper("Duração: \(duration) s", value: $duration, in: 3...10)
+
+            Button {
+                record()
+            } label: {
+                Text(rec.active ? "Gravando… \(rec.remaining) s" : "● Gravar tentativa")
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(rec.active ? .red : .blue)
+            .disabled(rec.active || !scale.connected)
+        }
+        .padding()
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func record() {
+        rec.begin()
+        rec.remaining = duration
+        Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { timer in
+            rec.remaining -= 1
+            if rec.remaining <= 0 {
+                timer.invalidate()
+                rec.end()
+                let name = patient.trimmingCharacters(in: .whitespaces)
+                store.trials.insert(Trial(patient: name.isEmpty ? "Sem nome" : name,
+                                          test: test, side: side, peak: rec.peak,
+                                          bodyWeight: bodyWeight, curve: rec.curve), at: 0)
+            }
+        }
+    }
+
+    // MARK: - Resultados
+
+    private var currentPatient: String {
+        let n = patient.trimmingCharacters(in: .whitespaces)
+        return n.isEmpty ? "Sem nome" : n
+    }
+
+    private var resultsCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Resultados – \(currentPatient)").font(.headline)
+
+            let list = store.trials(for: currentPatient)
+            if list.isEmpty {
+                Text("Nenhuma tentativa gravada ainda.")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(list) { t in
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text("\(t.test) · \(t.side)").font(.subheadline.bold())
+                        Text(t.date, style: .date).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    VStack(alignment: .trailing) {
+                        Text(String(format: "%.1f kgf", t.peak)).monospacedDigit()
+                        if let n = t.nPerKg {
+                            Text(String(format: "%.2f N/kg", n)).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .contextMenu {
+                    Button(role: .destructive) {
+                        store.trials.removeAll { $0.id == t.id }
+                    } label: { Label("Apagar", systemImage: "trash") }
+                }
+                Divider()
+            }
+
+            let defs = store.deficits(for: currentPatient)
+            if !defs.isEmpty {
+                Text("Assimetria D/E (melhor tentativa)").font(.subheadline.bold())
+                ForEach(defs) { d in
+                    Text(String(format: "%@: déficit %.1f%% no lado %@", d.test, d.percent, d.weakSide))
+                        .foregroundStyle(d.percent > 15 ? .orange : .green)
+                }
+            }
+
+            HStack {
+                Button("Exportar CSV") {
+                    shareURL = store.csvFile()
+                    showShare = true
+                }
+                .buttonStyle(.bordered)
+                Spacer()
+                Button("Apagar deste paciente", role: .destructive) { confirmClear = true }
+                    .buttonStyle(.bordered)
+            }
+            .confirmationDialog("Apagar todas as tentativas de \(currentPatient)?",
+                                isPresented: $confirmClear, titleVisibility: .visible) {
+                Button("Apagar", role: .destructive) {
+                    store.trials.removeAll { $0.patient == currentPatient }
+                }
+            }
+            Text("Toque e segure numa tentativa para apagá-la.")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+        .padding()
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    // MARK: - Diagnóstico
+
+    private var debugCard: some View {
+        DisclosureGroup("Diagnóstico", isExpanded: $showDebug) {
+            Text(scale.lastHex.isEmpty ? "Nenhum dado recebido" : scale.lastHex)
+                .font(.system(.caption, design: .monospaced))
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding()
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+struct ActivityView: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+    func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
+}
