@@ -81,6 +81,10 @@ struct SettingsView: View {
                 Text("Dica: use a logo em PNG com fundo transparente para ficar mais bonita no relatório.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
+            Section("Créditos") {
+                Text("Mapa muscular adaptado de react-body-highlighter © 2020 GV79, licença MIT.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
         }
         .navigationTitle("Ajustes")
         .onChange(of: pick) { item in

@@ -1,62 +1,34 @@
 import SwiftUI
+import CoreGraphics
 
-/// Regiões musculares desenhadas no boneco (desenho próprio, simplificado).
-enum Region: CaseIterable {
-    case deltoid, shoulderFront, shoulderBack, forearm
-    case hipFlexor, adductor, quadriceps
-    case gluteMax, gluteMed, hamstrings, calf
-
-    var isFront: Bool {
-        switch self {
-        case .deltoid, .shoulderFront, .forearm, .hipFlexor, .adductor, .quadriceps: return true
-        default: return false
-        }
-    }
-
-    /// Retângulo no lado ESQUERDO da tela, em coordenadas 200×420.
-    var rect: CGRect {
-        switch self {
-        case .deltoid:       return CGRect(x: 40, y: 68, width: 26, height: 30)
-        case .shoulderFront: return CGRect(x: 66, y: 76, width: 30, height: 26)
-        case .shoulderBack:  return CGRect(x: 66, y: 78, width: 30, height: 34)
-        case .forearm:       return CGRect(x: 34, y: 158, width: 20, height: 60)
-        case .hipFlexor:     return CGRect(x: 70, y: 204, width: 26, height: 30)
-        case .adductor:      return CGRect(x: 86, y: 228, width: 12, height: 70)
-        case .quadriceps:    return CGRect(x: 69, y: 234, width: 28, height: 84)
-        case .gluteMax:      return CGRect(x: 68, y: 198, width: 32, height: 40)
-        case .gluteMed:      return CGRect(x: 63, y: 186, width: 24, height: 22)
-        case .hamstrings:    return CGRect(x: 69, y: 242, width: 28, height: 78)
-        case .calf:          return CGRect(x: 70, y: 330, width: 26, height: 50)
-        }
-    }
-
-    var isEllipse: Bool {
-        switch self {
-        case .forearm, .adductor, .quadriceps, .hamstrings: return false
-        default: return true
-        }
-    }
-
-    static func forTest(_ test: String) -> Region? {
+/// Músculos (nomes do mapa em MuscleData) usados por cada teste.
+enum TestMuscles {
+    static func forTest(_ test: String) -> Set<String> {
         switch test {
-        case "Abdução quadril": return .gluteMed
-        case "Adução quadril": return .adductor
-        case "Extensão quadril", "RE quadril": return .gluteMax
-        case "Flexão quadril", "RI quadril": return .hipFlexor
-        case "Extensão joelho": return .quadriceps
-        case "Flexão joelho": return .hamstrings
-        case "RE ombro": return .shoulderBack
-        case "RI ombro": return .shoulderFront
-        case "Abdução ombro": return .deltoid
-        case "Flexão plantar": return .calf
-        case "Preensão palmar": return .forearm
-        default: return nil
+        case "Abdução quadril", "RI quadril": return ["GLUTE_MED"]
+        case "Adução quadril": return ["ABDUCTORS", "ABDUCTOR"]
+        case "Extensão quadril", "RE quadril": return ["GLUTEAL"]
+        case "Flexão quadril": return ["RECTUS"]
+        case "Extensão joelho": return ["QUADRICEPS", "RECTUS"]
+        case "Flexão joelho": return ["HAMSTRING"]
+        case "RE ombro": return ["BACK_DELTOIDS"]
+        case "RI ombro": return ["CHEST"]
+        case "Abdução ombro": return ["FRONT_DELTOIDS"]
+        case "Flexão plantar": return ["CALVES", "LEFT_SOLEUS", "RIGHT_SOLEUS"]
+        case "Preensão palmar": return ["FOREARM"]
+        default: return []
         }
     }
+
+    /// Glúteo médio: região súpero-lateral do glúteo (vista posterior, lado esquerdo da tela).
+    static let gluteMed: [CGPoint] = [
+        CGPoint(x: 30.0, y: 100.0), CGPoint(x: 37.5, y: 97.5), CGPoint(x: 44.0, y: 100.5),
+        CGPoint(x: 37.0, y: 106.0), CGPoint(x: 30.5, y: 108.5)
+    ]
 }
 
 struct Highlight {
-    let region: Region
+    let muscles: Set<String>
     let side: String   // "D" ou "E" (lado do paciente)
     let color: Color
     let strong: Bool   // lado mais fraco em destaque
@@ -66,74 +38,65 @@ extension Array where Element == TestSummary {
     var highlights: [Highlight] {
         var out: [Highlight] = []
         for s in self {
-            guard let r = Region.forTest(s.test) else { continue }
+            let m = TestMuscles.forTest(s.test)
+            guard !m.isEmpty else { continue }
             let c = Theme.severity(s.asymmetry)
             for side in ["D", "E"] {
                 let has = side == "D" ? s.right != nil : s.left != nil
                 guard has else { continue }
                 let weak = s.weakSide == nil || s.weakSide == side
-                out.append(Highlight(region: r, side: side, color: c, strong: weak))
+                out.append(Highlight(muscles: m, side: side, color: c, strong: weak))
             }
         }
-        return out
+        // Os mais graves por último (desenhados por cima)
+        func rank(_ h: Highlight) -> Int { (h.strong ? 10 : 0) }
+        return out.sorted { rank($0) < rank($1) }
     }
 }
 
-/// Um boneco (frente ou costas) com as regiões testadas coloridas.
+/// Figura anatômica (frente ou costas) com os músculos testados coloridos.
 struct BodyFigure: View {
     let front: Bool
     let highlights: [Highlight]
 
     var body: some View {
         VStack(spacing: 4) {
-        Canvas { ctx, size in
-            let s = min(size.width / 200, size.height / 420)
-            let ox = (size.width - 200 * s) / 2
-            let oy = (size.height - 420 * s) / 2
-            func tr(_ r: CGRect) -> CGRect {
-                CGRect(x: ox + r.minX * s, y: oy + r.minY * s, width: r.width * s, height: r.height * s)
-            }
-            func mirror(_ r: CGRect) -> CGRect {
-                CGRect(x: 200 - r.maxX, y: r.minY, width: r.width, height: r.height)
-            }
+            Canvas { ctx, size in
+                let s = min(size.width / 100, size.height / 200)
+                let ox = (size.width - 100 * s) / 2
+                let oy = (size.height - 200 * s) / 2
+                func path(_ pts: [CGPoint], mirror: Bool = false) -> Path {
+                    var p = Path()
+                    let mapped = pts.map { pt in
+                        CGPoint(x: ox + (mirror ? 100 - pt.x : pt.x) * s, y: oy + pt.y * s)
+                    }
+                    p.addLines(mapped)
+                    p.closeSubpath()
+                    return p
+                }
+                // Frente: lado direito do paciente fica à esquerda da tela. Costas: o contrário.
+                func screenLeft(_ side: String) -> Bool { front ? side == "D" : side == "E" }
 
-            // Silhueta base
-            let base: [(CGRect, CGFloat)] = [
-                (CGRect(x: 82, y: 12, width: 36, height: 44), 18),   // cabeça
-                (CGRect(x: 91, y: 52, width: 18, height: 18), 4),    // pescoço
-                (CGRect(x: 62, y: 66, width: 76, height: 132), 20),  // tronco
-                (CGRect(x: 66, y: 186, width: 68, height: 46), 16),  // pelve
-                (CGRect(x: 38, y: 72, width: 22, height: 84), 11),   // braço
-                (CGRect(x: 34, y: 152, width: 20, height: 74), 10),  // antebraço
-                (CGRect(x: 32, y: 224, width: 22, height: 26), 11),  // mão
-                (CGRect(x: 68, y: 222, width: 31, height: 102), 15), // coxa
-                (CGRect(x: 71, y: 322, width: 26, height: 80), 12),  // perna
-                (CGRect(x: 66, y: 398, width: 31, height: 14), 7)    // pé
-            ]
-            for (r, rad) in base {
-                for rr in (r.midX == 100 ? [r] : [r, mirror(r)]) {
-                    let p = Path(roundedRect: tr(rr), cornerRadius: rad * s)
+                let polys = front ? MuscleData.front : MuscleData.back
+                for m in polys {
+                    let p = path(m.pts)
                     ctx.fill(p, with: .color(Theme.figure))
-                    ctx.stroke(p, with: .color(Theme.figureLine), lineWidth: 0.8)
+                    ctx.stroke(p, with: .color(.white), lineWidth: max(0.6, 0.35 * s))
+                }
+                for h in highlights {
+                    let c = h.color.opacity(h.strong ? 0.95 : 0.45)
+                    for m in polys where h.muscles.contains(m.muscle) && m.screenLeft == screenLeft(h.side) {
+                        let p = path(m.pts)
+                        ctx.fill(p, with: .color(c))
+                        ctx.stroke(p, with: .color(.white), lineWidth: max(0.6, 0.35 * s))
+                    }
+                    if !front && h.muscles.contains("GLUTE_MED") {
+                        let p = path(TestMuscles.gluteMed, mirror: !screenLeft(h.side))
+                        ctx.fill(p, with: .color(c))
+                        ctx.stroke(p, with: .color(.white), lineWidth: max(0.6, 0.35 * s))
+                    }
                 }
             }
-            // Linha central (dá leitura de frente/costas)
-            var mid = Path()
-            mid.move(to: CGPoint(x: ox + 100 * s, y: oy + (front ? 84 : 70) * s))
-            mid.addLine(to: CGPoint(x: ox + 100 * s, y: oy + (front ? 180 : 196) * s))
-            ctx.stroke(mid, with: .color(Theme.figureLine), lineWidth: 1)
-
-            // Regiões testadas
-            for h in highlights where h.region.isFront == front {
-                // Frente: lado direito do paciente fica à esquerda da tela. Costas: o contrário.
-                let onScreenLeft = front ? (h.side == "D") : (h.side == "E")
-                let r = onScreenLeft ? h.region.rect : mirror(h.region.rect)
-                let p = h.region.isEllipse
-                    ? Path(ellipseIn: tr(r))
-                    : Path(roundedRect: tr(r), cornerRadius: 8 * s)
-                ctx.fill(p, with: .color(h.color.opacity(h.strong ? 0.95 : 0.45)))
-            }
-        }
             HStack {
                 Text(front ? "D" : "E")
                 Spacer()
