@@ -1,7 +1,7 @@
 import SwiftUI
 import Charts
 
-/// Controla uma gravação: contagem 3-2-1, captura e fim automático.
+/// Controla uma gravação: contagem 3-2-1, captura, sinais sonoros/táteis e fim automático.
 final class Recorder: ObservableObject {
     enum Phase { case idle, countdown, recording, done }
 
@@ -10,20 +10,32 @@ final class Recorder: ObservableObject {
     @Published var elapsed: Double = 0
     @Published private(set) var peak: Double = 0
     @Published private(set) var curve: [[Double]] = []
+    @Published var restRemaining: Int = 0
 
     private(set) var total: Double = 5
+    private var enduranceCycle: (on: Double, off: Double)?
+    private var wasPulling = true
     private var t0: Double?
     private var started: Date?
     private var timer: Timer?
+    private var restTimer: Timer?
 
-    func start(total: Double) {
+    func start(total: Double, enduranceOn: Double? = nil, enduranceOff: Double? = nil) {
+        cancelRest()
         self.total = total
+        if let on = enduranceOn, let off = enduranceOff {
+            self.enduranceCycle = (on, off)
+        } else {
+            self.enduranceCycle = nil
+        }
+        wasPulling = true
         peak = 0
         curve = []
         t0 = nil
         elapsed = 0
         countdown = 3
         phase = .countdown
+        CueFeedback.countdownTick()
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] t in
             guard let self else { return }
@@ -31,6 +43,8 @@ final class Recorder: ObservableObject {
             if self.countdown <= 0 {
                 t.invalidate()
                 self.beginRecording()
+            } else {
+                CueFeedback.countdownTick()
             }
         }
     }
@@ -38,12 +52,24 @@ final class Recorder: ObservableObject {
     private func beginRecording() {
         started = Date()
         phase = .recording
+        wasPulling = true
+        CueFeedback.pullStart()
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] t in
             guard let self, let s = self.started else { return }
             self.elapsed = Date().timeIntervalSince(s)
+            if let cyc = self.enduranceCycle {
+                let cycleLen = cyc.on + cyc.off
+                let inCycle = self.elapsed.truncatingRemainder(dividingBy: cycleLen)
+                let pulling = inCycle < cyc.on
+                if pulling != self.wasPulling {
+                    self.wasPulling = pulling
+                    if pulling { CueFeedback.pullStart() } else { CueFeedback.releaseCue() }
+                }
+            }
             if self.elapsed >= self.total {
                 t.invalidate()
                 self.phase = .done
+                CueFeedback.finish()
             }
         }
     }
@@ -51,6 +77,7 @@ final class Recorder: ObservableObject {
     func stopEarly() {
         timer?.invalidate()
         phase = curve.isEmpty ? .idle : .done
+        if phase == .done { CueFeedback.finish() }
     }
 
     func reset() {
@@ -59,6 +86,27 @@ final class Recorder: ObservableObject {
         curve = []
         peak = 0
         elapsed = 0
+    }
+
+    func startRest(seconds: Int) {
+        cancelRest()
+        guard seconds > 0 else { return }
+        restRemaining = seconds
+        restTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] t in
+            guard let self else { return }
+            self.restRemaining -= 1
+            if self.restRemaining <= 0 {
+                t.invalidate()
+                self.restRemaining = 0
+                CueFeedback.restDone()
+            }
+        }
+    }
+
+    func cancelRest() {
+        restTimer?.invalidate()
+        restTimer = nil
+        restRemaining = 0
     }
 
     func feed(t: Double, kg: Double) {
@@ -85,48 +133,222 @@ struct RecordView: View {
     @AppStorage("recReps") private var reps = 3
     @AppStorage("recOn") private var onTime = 5
     @AppStorage("recOff") private var offTime = 5
+    @AppStorage("recRest") private var restSeconds = 30
+    @AppStorage("soundCues") private var soundCues = true
+
+    @State private var leverArmText = ""
+    @State private var positionText = ""
+    @State private var painEVA: Int? = nil
+    @State private var showProtocol = false
+    @State private var trialToDelete: Trial?
 
     private var busy: Bool { rec.phase == .countdown || rec.phase == .recording }
     private var total: Double {
         mode == "max" ? Double(duration) : Double(reps * onTime + (reps - 1) * offTime)
     }
 
-    private var attemptsToday: Int {
-        let cal = Calendar.current
-        return store.trials(for: patient).filter {
-            $0.test == test && $0.side == side && cal.isDateInToday($0.date)
-                && ($0.isEndurance == (mode == "endurance"))
-        }.count
+    private var leverArmCm: Double? {
+        let v = Double(leverArmText.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespaces))
+        return (v ?? 0) > 0 ? v : nil
     }
+
+    private var savedTodayForCurrent: [Trial] {
+        let cal = Calendar.current
+        return store.trials(for: patient)
+            .filter {
+                $0.test == test && $0.side == side && cal.isDateInToday($0.date)
+                    && ($0.isEndurance == (mode == "endurance"))
+            }
+            .sorted { $0.date < $1.date }
+    }
+
+    private var attemptsToday: Int { savedTodayForCurrent.count }
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 12) {
-                if !busy && rec.phase != .done { controls }
-                header
-                chart
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .frame(minHeight: 240)
-                if rec.phase == .done { resultBox }
-                actions
+            ScrollView {
+                VStack(spacing: 12) {
+                    if !busy && rec.phase != .done {
+                        if scale.connected && scale.current >= 0.5 {
+                            tareWarningBanner
+                        }
+                        if rec.restRemaining > 0 {
+                            restBanner
+                        }
+                        controls
+                        if !savedTodayForCurrent.isEmpty {
+                            savedAttemptsCard
+                        }
+                    }
+                    header
+                    chart
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: 230)
+                    if rec.phase == .done { resultBox }
+                    actions
+                }
+                .padding()
             }
-            .padding()
             .background(Color(.systemGroupedBackground))
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle(patient)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Button("Fechar") { rec.reset(); dismiss() }.disabled(busy)
+                    Button("Fechar") {
+                        rec.cancelRest()
+                        rec.reset()
+                        dismiss()
+                    }
+                    .disabled(busy)
                 }
-                ToolbarItem(placement: .navigationBarTrailing) {
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    Button {
+                        soundCues.toggle()
+                    } label: {
+                        Image(systemName: soundCues ? "speaker.wave.2.fill" : "speaker.slash")
+                    }
+                    .disabled(busy)
                     Button("Tarar") { scale.doTare() }.disabled(busy)
+                }
+            }
+            .confirmationDialog(
+                trialToDelete.map { "Apagar tentativa de \(Fmt.kg($0.peak)) kgf?" } ?? "Apagar tentativa?",
+                isPresented: Binding(
+                    get: { trialToDelete != nil },
+                    set: { if !$0 { trialToDelete = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("Apagar", role: .destructive) {
+                    if let t = trialToDelete { store.deleteTrial(id: t.id) }
+                    trialToDelete = nil
                 }
             }
         }
         .tint(Theme.brand)
         .onAppear {
-            if ProcessInfo.processInfo.arguments.contains("-demoRecord") { rec.start(total: total) }
+            loadProtocolForCurrentTest()
+            if ProcessInfo.processInfo.arguments.contains("-demoRecord") {
+                startRecording()
+            }
         }
+        .onChange(of: test) { _ in
+            loadProtocolForCurrentTest()
+        }
+    }
+
+    private func startRecording() {
+        painEVA = nil
+        if mode == "endurance" {
+            rec.start(total: total, enduranceOn: Double(onTime), enduranceOff: Double(offTime))
+        } else {
+            rec.start(total: total)
+        }
+    }
+
+    private func loadProtocolForCurrentTest() {
+        let info = store.info(patient)
+        if let cm = info.leverArms[test], cm > 0 {
+            leverArmText = String(format: "%.1f", cm)
+        } else {
+            leverArmText = ""
+        }
+        positionText = info.positions[test] ?? ""
+    }
+
+    private func saveProtocolForCurrentTest() {
+        guard patient != "Sem nome" else { return }
+        var info = store.info(patient)
+        if let cm = leverArmCm {
+            info.leverArms[test] = cm
+        } else {
+            info.leverArms.removeValue(forKey: test)
+        }
+        let pos = positionText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !pos.isEmpty {
+            info.positions[test] = pos
+        } else {
+            info.positions.removeValue(forKey: test)
+        }
+        store.setInfo(patient, info)
+    }
+
+    // MARK: - Banners de segurança e descanso
+
+    private var tareWarningBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(Theme.warn)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(String(format: "Pré-carga detectada (%.1f kgf)", scale.current))
+                    .font(.caption.bold())
+                Text("Zere a balança antes de iniciar para evitar erro na leitura.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Tarar") { scale.doTare() }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.warn)
+                .controlSize(.small)
+        }
+        .padding(12)
+        .background(Theme.warn.opacity(0.14), in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var restBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "timer")
+                .foregroundStyle(Theme.brand)
+            Text("Descanso entre tentativas: \(rec.restRemaining) s")
+                .font(.subheadline.bold())
+                .monospacedDigit()
+            Spacer()
+            Button("Pular") { rec.cancelRest() }
+                .font(.caption.bold())
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+        }
+        .padding(12)
+        .background(Theme.brandSoft, in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    // MARK: - Tentativas já gravadas hoje (com exclusão direta)
+
+    private var savedAttemptsCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Tentativas salvas hoje (\(side == "D" ? "Dir" : "Esq")) — toque no × para apagar")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(Array(savedTodayForCurrent.enumerated()), id: \.element.id) { idx, t in
+                        HStack(spacing: 6) {
+                            Text("#\(idx + 1) \(Fmt.kg(t.peak)) kgf")
+                                .font(.caption.bold())
+                                .monospacedDigit()
+                            if let p = t.pain {
+                                Text("EVA \(p)")
+                                    .font(.caption2)
+                                    .foregroundStyle(TestProtocol.painColor(p))
+                            }
+                            Button {
+                                trialToDelete = t
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(Theme.bad)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color(.tertiarySystemGroupedBackground), in: Capsule())
+                    }
+                }
+            }
+        }
+        .card()
     }
 
     // MARK: - Partes
@@ -153,10 +375,58 @@ struct RecordView: View {
             .pickerStyle(.segmented)
             if mode == "max" {
                 Stepper("Duração: \(duration) s", value: $duration, in: 3...10)
+                Stepper(restSeconds == 0 ? "Descanso entre tentativas: desligado" : "Descanso entre tentativas: \(restSeconds) s",
+                        value: $restSeconds, in: 0...90, step: 15)
             } else {
                 Stepper("Repetições: \(reps)", value: $reps, in: 2...10)
                 Stepper("Contração: \(onTime) s", value: $onTime, in: 3...10)
                 Stepper("Descanso: \(offTime) s", value: $offTime, in: 2...15)
+            }
+
+            Divider()
+            DisclosureGroup(isExpanded: $showProtocol) {
+                VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Braço de alavanca (cm) — calcula Torque (N·m)")
+                            .font(.caption).foregroundStyle(.secondary)
+                        HStack {
+                            TextField("Ex.: 36", text: $leverArmText)
+                                .keyboardType(.decimalPad)
+                                .textFieldStyle(.roundedBorder)
+                                .onChange(of: leverArmText) { _ in saveProtocolForCurrentTest() }
+                            Text("cm").font(.caption.bold()).foregroundStyle(.secondary)
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Posição / ângulo articular")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            if let suggestion = TestProtocol.defaultPositions[test], positionText != suggestion {
+                                Button("Usar padrão") {
+                                    positionText = suggestion
+                                    saveProtocolForCurrentTest()
+                                }
+                                .font(.caption2.bold())
+                            }
+                        }
+                        TextField(TestProtocol.defaultPositions[test] ?? "Ex.: Sentado, 60°, cinta rígida",
+                                  text: $positionText)
+                            .textFieldStyle(.roundedBorder)
+                            .onChange(of: positionText) { _ in saveProtocolForCurrentTest() }
+                    }
+                }
+                .padding(.top, 6)
+            } label: {
+                HStack {
+                    Text("Protocolo (alavanca e posição)")
+                    Spacer()
+                    if let cm = leverArmCm {
+                        Text(String(format: "%.0f cm", cm))
+                            .font(.caption.bold())
+                            .foregroundStyle(Theme.brand)
+                    }
+                }
             }
         }
         .font(.subheadline)
@@ -241,7 +511,7 @@ struct RecordView: View {
     }
 
     private var resultBox: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             if mode == "endurance", let e = Metrics.endurance(rec.curve) {
                 metricRow([("Repetições", "\(e.reps.count)"),
                            ("Média", Fmt.kg(e.meanForce) + " kgf"),
@@ -256,6 +526,50 @@ struct RecordView: View {
                 metricRow([("Contração", String(format: "%.1f s", m.contractionTime)),
                            ("Fadiga", String(format: "%.0f%%", m.fatigue)),
                            ("RFD*", m.rfd.map { String(format: "%.0f kgf/s", $0) } ?? "–")])
+            }
+            if let cm = leverArmCm {
+                let tq = rec.peak * Trial.g * (cm / 100.0)
+                let tqKg = bodyWeight.map { bw -> String in
+                    bw > 0 ? String(format: "%.2f N·m/kg", tq / bw) : "–"
+                } ?? "–"
+                metricRow([("Alavanca", String(format: "%.0f cm", cm)),
+                           ("Torque", String(format: "%.1f N·m", tq)),
+                           ("Torque/kg", tqKg)])
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Dor durante o teste (EVA 0–10)")
+                        .font(.caption.bold())
+                    Spacer()
+                    if let p = painEVA {
+                        Text(p == 0 ? "0 · Sem dor" : "EVA \(p)/10")
+                            .font(.caption.bold())
+                            .foregroundStyle(TestProtocol.painColor(p))
+                    } else {
+                        Text("Opcional")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(0...10, id: \.self) { v in
+                            let selected = painEVA == v
+                            Button {
+                                painEVA = selected ? nil : v
+                            } label: {
+                                Text("\(v)")
+                                    .font(.caption.bold())
+                                    .frame(width: 28, height: 28)
+                                    .background(selected ? TestProtocol.painColor(v) : Color(.tertiarySystemGroupedBackground),
+                                                in: Circle())
+                                    .foregroundStyle(selected ? .white : .primary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
             }
             Text("* RFD estimada (a balança envia ~7 leituras/s).")
                 .font(.caption2).foregroundStyle(.secondary)
@@ -279,7 +593,7 @@ struct RecordView: View {
     private var actions: some View {
         switch rec.phase {
         case .idle:
-            Button { rec.start(total: total) } label: {
+            Button { startRecording() } label: {
                 Label("Iniciar", systemImage: "play.fill")
                     .font(.title3.bold())
                     .frame(maxWidth: .infinity).padding(.vertical, 12)
@@ -299,15 +613,26 @@ struct RecordView: View {
             .tint(Theme.bad)
         case .done:
             HStack(spacing: 10) {
-                Button { rec.reset() } label: {
+                Button {
+                    painEVA = nil
+                    rec.reset()
+                } label: {
                     Text("Descartar").frame(maxWidth: .infinity).padding(.vertical, 10)
                 }
                 .buttonStyle(.bordered)
-                Button { save(); rec.reset() } label: {
+                Button {
+                    save()
+                    rec.reset()
+                    if mode == "max" && restSeconds > 0 { rec.startRest(seconds: restSeconds) }
+                } label: {
                     Text("Salvar").frame(maxWidth: .infinity).padding(.vertical, 10)
                 }
                 .buttonStyle(.bordered)
-                Button { save(); side = side == "D" ? "E" : "D"; rec.reset() } label: {
+                Button {
+                    save()
+                    side = side == "D" ? "E" : "D"
+                    rec.reset()
+                } label: {
                     Text("Salvar e ir p/ \(side == "D" ? "Esq" : "Dir")")
                         .bold().frame(maxWidth: .infinity).padding(.vertical, 10)
                 }
@@ -318,9 +643,19 @@ struct RecordView: View {
     }
 
     private func save() {
-        let t = Trial(patient: patient, test: test, side: side, peak: rec.peak,
-                      bodyWeight: bodyWeight, curve: rec.curve,
-                      kind: mode == "endurance" ? "endurance" : nil)
+        saveProtocolForCurrentTest()
+        let pos = positionText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let t = Trial(patient: patient,
+                      test: test,
+                      side: side,
+                      peak: rec.peak,
+                      bodyWeight: bodyWeight,
+                      curve: rec.curve,
+                      kind: mode == "endurance" ? "endurance" : nil,
+                      pain: painEVA,
+                      leverArmCm: leverArmCm,
+                      position: pos.isEmpty ? nil : pos)
         store.trials.insert(t, at: 0)
+        painEVA = nil
     }
 }

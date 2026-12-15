@@ -46,6 +46,7 @@ struct SettingsView: View {
     @AppStorage(ProfileKeys.crefito) private var crefito = ""
     @AppStorage(ProfileKeys.insta) private var insta = "@alysontavaresfisio"
     @AppStorage(ProfileKeys.phone) private var phone = ""
+    @AppStorage("soundCues") private var soundCues = true
     @State private var pick: PhotosPickerItem?
 
     var body: some View {
@@ -85,6 +86,9 @@ struct SettingsView: View {
                 Text("Referências das razões")
             } footer: {
                 Text("Usadas para colorir o mapa de desequilíbrio. Deixe em branco para não usar referência. Ajuste conforme o seu protocolo.")
+            }
+            Section("Medição") {
+                Toggle("Sinais sonoros na contagem e gravação", isOn: $soundCues)
             }
             Section {
                 Text("Dica: use a logo em PNG com fundo transparente para ficar mais bonita no relatório.")

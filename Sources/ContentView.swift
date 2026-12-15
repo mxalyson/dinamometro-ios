@@ -20,15 +20,19 @@ struct ContentView: View {
     @State private var test = testOptions[0]
     @State private var side = "D"
     @State private var showRecord = false
+    @State private var showPatients = false
+    @State private var showNewPatient = false
     @State private var shareURL: URL?
     @State private var showShare = false
     @State private var confirmClear = false
+    @State private var trialToDelete: Trial?
     @State private var showDebug = false
     @State private var path: [Route] = []
     @ObservedObject private var logo = LogoStore.shared
 
     private var bodyWeight: Double? {
-        Double(bodyWeightText.replacingOccurrences(of: ",", with: "."))
+        let v = Double(bodyWeightText.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespaces))
+        return (v ?? 0) > 0 ? v : nil
     }
 
     var body: some View {
@@ -76,6 +80,7 @@ struct ContentView: View {
         .tint(Theme.brand)
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
+            syncWeightForActivePatient()
             let args = ProcessInfo.processInfo.arguments
             if args.contains("-showSummary") { path = [.summary] }
             if args.contains("-showRecord") { showRecord = true }
@@ -98,8 +103,43 @@ struct ContentView: View {
             RecordView(scale: scale, store: store, rec: rec, patient: currentPatient,
                        bodyWeight: bodyWeight, test: $test, side: $side)
         }
+        .sheet(isPresented: $showPatients) {
+            PatientsView(store: store, selectedPatient: $patient) { chosen in
+                selectPatient(chosen)
+            }
+        }
+        .sheet(isPresented: $showNewPatient) {
+            PatientEditorSheet(store: store, originalName: nil) { savedName in
+                selectPatient(savedName)
+            }
+        }
         .sheet(isPresented: $showShare) {
             if let url = shareURL { ActivityView(items: [url]) }
+        }
+    }
+
+    private func selectPatient(_ name: String) {
+        patient = name
+        let saved = store.info(name).bodyWeight
+        if !saved.isEmpty {
+            bodyWeightText = saved
+        } else if let bw = store.resolvedBodyWeight(for: name) {
+            bodyWeightText = String(format: "%.1f", bw)
+        } else {
+            bodyWeightText = ""
+        }
+    }
+
+    private func syncWeightForActivePatient() {
+        let name = patient.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { return }
+        let saved = store.info(name).bodyWeight
+        if !saved.isEmpty {
+            bodyWeightText = saved
+        } else if !bodyWeightText.isEmpty {
+            var info = store.info(name)
+            info.bodyWeight = bodyWeightText
+            store.setInfo(name, info)
         }
     }
 
@@ -163,53 +203,146 @@ struct ContentView: View {
         let t1 = scale.samples.last?.t ?? 10
         let yMax = max(5, (scale.samples.map(\.kg).max() ?? 0) * 1.2)
         return VStack(alignment: .leading, spacing: 6) {
-        Text("Força ao vivo (últimos 10 s)").font(.caption).foregroundStyle(.secondary)
-        Chart(scale.samples) {
-            AreaMark(x: .value("Tempo (s)", $0.t), y: .value("kgf", $0.kg))
-                .interpolationMethod(.monotone)
-                .foregroundStyle(LinearGradient(colors: [Theme.brand.opacity(0.35), Theme.brand.opacity(0.02)],
-                                                startPoint: .top, endPoint: .bottom))
-            LineMark(x: .value("Tempo (s)", $0.t), y: .value("kgf", $0.kg))
-                .interpolationMethod(.monotone)
-                .foregroundStyle(Theme.brand)
-                .lineStyle(StrokeStyle(lineWidth: 2.5))
-        }
-        .chartXScale(domain: (t1 - 10)...t1)
-        .chartYScale(domain: 0...yMax)
-        .chartXAxis(.hidden)
-        .frame(height: 170)
+            Text("Força ao vivo (últimos 10 s)").font(.caption).foregroundStyle(.secondary)
+            Chart(scale.samples) {
+                AreaMark(x: .value("Tempo (s)", $0.t), y: .value("kgf", $0.kg))
+                    .interpolationMethod(.monotone)
+                    .foregroundStyle(LinearGradient(colors: [Theme.brand.opacity(0.35), Theme.brand.opacity(0.02)],
+                                                    startPoint: .top, endPoint: .bottom))
+                LineMark(x: .value("Tempo (s)", $0.t), y: .value("kgf", $0.kg))
+                    .interpolationMethod(.monotone)
+                    .foregroundStyle(Theme.brand)
+                    .lineStyle(StrokeStyle(lineWidth: 2.5))
+            }
+            .chartXScale(domain: (t1 - 10)...t1)
+            .chartYScale(domain: 0...yMax)
+            .chartXAxis(.hidden)
+            .frame(height: 170)
         }
         .card()
     }
 
-    // MARK: - Configuração do teste
+    // MARK: - Configuração do paciente
 
     private var setupCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            TextField("Paciente", text: $patient)
-                .textFieldStyle(.roundedBorder)
-            TextField("Peso corporal (kg)", text: $bodyWeightText)
-                .keyboardType(.decimalPad)
-                .textFieldStyle(.roundedBorder)
+        let days = store.sessionDays(for: currentPatient)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Paciente").font(.headline)
+                Spacer()
+                Button {
+                    showPatients = true
+                } label: {
+                    Label("Trocar (\(store.allPatients.count))", systemImage: "person.2")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button {
+                    showNewPatient = true
+                } label: {
+                    Label("Novo", systemImage: "plus")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Nome do paciente")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                TextField("Ex.: Maria Silva", text: $patient)
+                    .textFieldStyle(.roundedBorder)
+                    .onChange(of: patient) { newName in
+                        let clean = newName.trimmingCharacters(in: .whitespaces)
+                        if let existing = store.patients[clean], !existing.bodyWeight.isEmpty {
+                            bodyWeightText = existing.bodyWeight
+                        }
+                    }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Peso corporal (kg)")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    TextField("Ex.: 62,5", text: $bodyWeightText)
+                        .keyboardType(.decimalPad)
+                        .textFieldStyle(.roundedBorder)
+                        .onChange(of: bodyWeightText) { newVal in
+                            let clean = patient.trimmingCharacters(in: .whitespaces)
+                            guard !clean.isEmpty else { return }
+                            var i = store.info(clean)
+                            if i.bodyWeight != newVal {
+                                i.bodyWeight = newVal
+                                store.setInfo(clean, i)
+                            }
+                        }
+                    Text("kg")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if !days.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .foregroundStyle(Theme.brand)
+                    let sCount = days.count == 1 ? "1 sessão salva" : "\(days.count) sessões salvas"
+                    Text("\(sCount) · última em \(Fmt.date.string(from: days[0]))")
+                        .foregroundStyle(.secondary)
+                }
+                .font(.caption)
+            }
 
             DisclosureGroup("Dados clínicos (opcional)") {
-                VStack(spacing: 8) {
-                    TextField("Idade", text: infoBinding(\.age))
-                        .keyboardType(.numberPad)
-                        .textFieldStyle(.roundedBorder)
-                    Picker("Sexo", selection: infoBinding(\.sex)) {
-                        Text("–").tag(""); Text("Feminino").tag("Feminino"); Text("Masculino").tag("Masculino")
+                VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Idade (anos)")
+                            .font(.caption).foregroundStyle(.secondary)
+                        TextField("Ex.: 34", text: infoBinding(\.age))
+                            .keyboardType(.numberPad)
+                            .textFieldStyle(.roundedBorder)
                     }
-                    Picker("Membro dominante", selection: infoBinding(\.dominance)) {
-                        Text("–").tag(""); Text("Direito").tag("Direito"); Text("Esquerdo").tag("Esquerdo")
+                    HStack {
+                        Text("Sexo").font(.subheadline)
+                        Spacer()
+                        Picker("Sexo", selection: infoBinding(\.sex)) {
+                            Text("–").tag(""); Text("Feminino").tag("Feminino"); Text("Masculino").tag("Masculino")
+                        }
+                        .pickerStyle(.menu)
                     }
-                    TextField("Diagnóstico / queixa", text: infoBinding(\.diagnosis), axis: .vertical)
-                        .textFieldStyle(.roundedBorder)
+                    HStack {
+                        Text("Membro dominante").font(.subheadline)
+                        Spacer()
+                        Picker("Membro dominante", selection: infoBinding(\.dominance)) {
+                            Text("–").tag(""); Text("Direito").tag("Direito"); Text("Esquerdo").tag("Esquerdo")
+                        }
+                        .pickerStyle(.menu)
+                    }
+                    HStack {
+                        Text("Lado acometido / lesionado").font(.subheadline)
+                        Spacer()
+                        Picker("Lado acometido", selection: infoBinding(\.injuredSide)) {
+                            Text("Nenhum").tag("")
+                            Text("Direito").tag("Direito")
+                            Text("Esquerdo").tag("Esquerdo")
+                            Text("Bilateral").tag("Bilateral")
+                        }
+                        .pickerStyle(.menu)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Diagnóstico / queixa principal")
+                            .font(.caption).foregroundStyle(.secondary)
+                        TextField("Ex.: Dor patelofemoral à esquerda", text: infoBinding(\.diagnosis), axis: .vertical)
+                            .textFieldStyle(.roundedBorder)
+                    }
                 }
                 .padding(.top, 6)
             }
             .font(.subheadline)
-
         }
         .card()
     }
@@ -233,7 +366,19 @@ struct ContentView: View {
 
     private var resultsCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Resultados – \(currentPatient)").font(.headline)
+            HStack {
+                Text("Resultados – \(currentPatient)").font(.headline)
+                Spacer()
+                let totalCount = store.trials(for: currentPatient).count
+                if totalCount > 0 {
+                    Text("\(totalCount)")
+                        .font(.caption.bold())
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(Theme.brandSoft, in: Capsule())
+                        .foregroundStyle(Theme.brand)
+                }
+            }
 
             let list = store.trials(for: currentPatient)
             if list.isEmpty {
@@ -241,22 +386,55 @@ struct ContentView: View {
                     .foregroundStyle(.secondary)
             }
             ForEach(list) { t in
-                HStack {
-                    VStack(alignment: .leading) {
-                        Text("\(t.test) · \(t.side)\(t.isEndurance ? " · resistência" : "")").font(.subheadline.bold())
-                        Text(t.date, style: .date).font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    VStack(alignment: .trailing) {
-                        Text(String(format: "%.1f kgf", t.peak)).monospacedDigit()
-                        if let n = t.nPerKg {
-                            Text(String(format: "%.2f N/kg", n)).font(.caption).foregroundStyle(.secondary)
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(t.test) · \(t.side)\(t.isEndurance ? " · resistência" : "")")
+                            .font(.subheadline.bold())
+                        HStack(spacing: 6) {
+                            Text(Fmt.dateTime.string(from: t.date))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            if let pain = t.pain {
+                                Text("EVA \(pain)")
+                                    .font(.caption2.bold())
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(TestProtocol.painColor(pain).opacity(0.15), in: Capsule())
+                                    .foregroundStyle(TestProtocol.painColor(pain))
+                            }
                         }
                     }
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text(String(format: "%.1f kgf", t.peak))
+                            .font(.subheadline.bold())
+                            .monospacedDigit()
+                        if let tq = t.torqueNm {
+                            Text(String(format: "%.1f N·m", tq))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        } else if let n = t.nPerKg {
+                            Text(String(format: "%.2f N/kg", n))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                    }
+                    Button(role: .destructive) {
+                        trialToDelete = t
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.bad)
+                            .padding(6)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Apagar tentativa")
                 }
                 .contextMenu {
                     Button(role: .destructive) {
-                        store.trials.removeAll { $0.id == t.id }
+                        store.deleteTrial(id: t.id)
                     } label: { Label("Apagar", systemImage: "trash") }
                 }
                 Divider()
@@ -274,23 +452,45 @@ struct ContentView: View {
             .disabled(list.isEmpty)
 
             HStack {
-                Button("Exportar CSV") {
-                    shareURL = store.csvFile()
-                    showShare = true
+                Menu {
+                    Button("CSV deste paciente") {
+                        shareURL = store.csvFile(for: currentPatient)
+                        showShare = true
+                    }
+                    Button("CSV de todos os pacientes") {
+                        shareURL = store.csvFile(for: nil)
+                        showShare = true
+                    }
+                } label: {
+                    Label("Exportar CSV", systemImage: "tablecells")
                 }
                 .buttonStyle(.bordered)
+                .disabled(store.trials.isEmpty)
+
                 Spacer()
-                Button("Apagar deste paciente", role: .destructive) { confirmClear = true }
+                Button("Apagar tudo", role: .destructive) { confirmClear = true }
                     .buttonStyle(.bordered)
+                    .disabled(list.isEmpty)
             }
             .confirmationDialog("Apagar todas as tentativas de \(currentPatient)?",
                                 isPresented: $confirmClear, titleVisibility: .visible) {
-                Button("Apagar", role: .destructive) {
+                Button("Apagar todas as tentativas", role: .destructive) {
                     store.trials.removeAll { $0.patient == currentPatient }
                 }
             }
-            Text("Toque e segure numa tentativa para apagá-la.")
-                .font(.caption2).foregroundStyle(.secondary)
+            .confirmationDialog(
+                trialToDelete.map { "Apagar \($0.test) (\($0.side) · \(Fmt.kg($0.peak)) kgf)?" } ?? "Apagar tentativa?",
+                isPresented: Binding(
+                    get: { trialToDelete != nil },
+                    set: { if !$0 { trialToDelete = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("Apagar tentativa", role: .destructive) {
+                    if let t = trialToDelete { store.deleteTrial(id: t.id) }
+                    trialToDelete = nil
+                }
+            }
         }
         .card()
     }

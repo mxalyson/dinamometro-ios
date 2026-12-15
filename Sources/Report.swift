@@ -10,8 +10,10 @@ struct ReportData {
     let previous: (Date, [TestSummary])?
     let logo: UIImage?
     var endurance: [Trial] = []
+    var scopeLabel: String? = nil
 
-    var bodyWeight: Double? { summaries.compactMap(\.bodyWeight).first }
+    var bodyWeight: Double? { summaries.compactMap(\.bodyWeight).first ?? info.bodyWeightValue }
+    var injuredSide: String { info.injuredSide }
     var ratios: [RatioRow] { TrialStore.ratios(summaries) }
     var evolution: [EvolutionRow] {
         guard let p = previous else { return [] }
@@ -24,7 +26,8 @@ struct ReportData {
     var findings: [(String, Color)] {
         var out: [(String, Color)] = []
         let n = summaries.count
-        out.append(("\(n) \(n == 1 ? "teste avaliado" : "testes avaliados") nesta sessão.", .primary))
+        let period = scopeLabel != nil ? "neste consolidado" : "nesta sessão"
+        out.append(("\(n) \(n == 1 ? "teste avaliado" : "testes avaliados") \(period).", .primary))
         let flagged = summaries.filter { ($0.asymmetry ?? 0) > 10 }
             .sorted { ($0.asymmetry ?? 0) > ($1.asymmetry ?? 0) }
         if flagged.isEmpty {
@@ -34,8 +37,21 @@ struct ReportData {
             let a = s.asymmetry ?? 0
             let lado = s.weakSide == "D" ? "direito" : "esquerdo"
             let tag = a > 15 ? "assimetria relevante" : "atenção"
-            out.append((String(format: "%@: déficit de %.1f%% no lado %@ (%@).", s.test, a, lado, tag),
+            var extra = ""
+            if let lsi = s.lsi(injuredSide: injuredSide) {
+                extra = String(format: " · LSI %.0f%%", lsi)
+            }
+            out.append((String(format: "%@: déficit de %.1f%% no lado %@ (%@)%@.", s.test, a, lado, tag, extra),
                         Theme.severity(a)))
+        }
+        let painful = summaries.compactMap { s -> String? in
+            var parts: [String] = []
+            if let p = s.maxPainRight, p >= 4 { parts.append("D: EVA \(p)") }
+            if let p = s.maxPainLeft, p >= 4 { parts.append("E: EVA \(p)") }
+            return parts.isEmpty ? nil : "\(s.test) (\(parts.joined(separator: ", ")))"
+        }
+        if !painful.isEmpty {
+            out.append(("Dor moderada/intensa durante o teste: \(painful.joined(separator: "; ")).", Theme.warn))
         }
         for r in ratios {
             guard let ref = TrialStore.ratioReference(r.name) else { continue }
@@ -89,7 +105,7 @@ private struct ReportHeader: View {
                 if compact {
                     VStack(alignment: .trailing, spacing: 1) {
                         Text(data.patient).font(.system(size: 10, weight: .bold))
-                        Text(Fmt.date.string(from: data.date)).font(.system(size: 8)).foregroundStyle(.secondary)
+                        Text(data.scopeLabel ?? Fmt.date.string(from: data.date)).font(.system(size: 8)).foregroundStyle(.secondary)
                     }
                 } else {
                     VStack(alignment: .trailing, spacing: 2) {
@@ -175,13 +191,14 @@ private struct CoverPage: View {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .top, spacing: 18) {
                         info("Paciente", data.patient)
-                        info("Data da avaliação", Fmt.date.string(from: data.date))
+                        info("Data da avaliação", data.scopeLabel ?? Fmt.date.string(from: data.date))
                         info("Peso corporal", data.bodyWeight.map { String(format: "%.1f kg", $0) } ?? "–")
                     }
                     HStack(alignment: .top, spacing: 18) {
                         info("Idade", data.info.age.isEmpty ? "–" : "\(data.info.age) anos")
                         info("Sexo", data.info.sex.isEmpty ? "–" : data.info.sex)
-                        info("Membro dominante", data.info.dominance.isEmpty ? "–" : data.info.dominance)
+                        info("Dominante", data.info.dominance.isEmpty ? "–" : data.info.dominance)
+                        info("Lado acometido", data.info.injuredSide.isEmpty ? "–" : data.info.injuredSide)
                     }
                     if !data.info.diagnosis.isEmpty {
                         info("Diagnóstico / queixa", data.info.diagnosis)
@@ -272,18 +289,35 @@ private struct CoverPage: View {
 
 private struct DetailCard: View {
     let s: TestSummary
+    let injuredSide: String
 
     var body: some View {
         Box {
-            VStack(alignment: .leading, spacing: 6) {
-                AsymmetryCard(s: s, compact: true)
+            VStack(alignment: .leading, spacing: 5) {
+                AsymmetryCard(s: s, compact: true, injuredSide: injuredSide)
                 CurveChart(series: [
                     s.bestRight.map { CurveChart.Series(name: "Dir", curve: $0.curve, color: Theme.brand) },
                     s.bestLeft.map { CurveChart.Series(name: "Esq", curve: $0.curve, color: Theme.leftColor) }
                 ].compactMap { $0 }, compact: true)
-                .frame(height: 85)
+                .frame(height: 82)
                 attempts("Dir", "D")
                 attempts("Esq", "E")
+                if let cm = s.leverArmCm {
+                    let dTq = s.torqueNm(s.right).map { String(format: "%.1f N·m", $0) } ?? "–"
+                    let eTq = s.torqueNm(s.left).map { String(format: "%.1f N·m", $0) } ?? "–"
+                    Text(String(format: "Torque (%.0f cm): Dir %@ · Esq %@", cm, dTq, eTq))
+                        .font(.system(size: 6.5)).foregroundStyle(.secondary)
+                }
+                if s.maxPainRight != nil || s.maxPainLeft != nil {
+                    let dP = s.maxPainRight.map { "\($0)/10" } ?? "–"
+                    let eP = s.maxPainLeft.map { "\($0)/10" } ?? "–"
+                    Text("Dor (EVA): Dir \(dP) · Esq \(eP)")
+                        .font(.system(size: 6.5)).foregroundStyle(.secondary)
+                }
+                if let pos = s.position {
+                    Text("Posição: \(pos)")
+                        .font(.system(size: 6.5)).foregroundStyle(.secondary)
+                }
                 metrics("Dir", s.bestRight)
                 metrics("Esq", s.bestLeft)
             }
@@ -326,7 +360,7 @@ private struct DetailPage: View {
                 .font(.system(size: 8)).foregroundStyle(.secondary)
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
                       alignment: .leading, spacing: 12) {
-                ForEach(chunk) { DetailCard(s: $0) }
+                ForEach(chunk) { DetailCard(s: $0, injuredSide: data.injuredSide) }
             }
         }
     }
@@ -448,9 +482,9 @@ private struct ClosingPage: View {
             SectionTitle(text: "Como ler este relatório")
             VStack(alignment: .leading, spacing: 3) {
                 Text("• Pico: maior força registrada em cada contração isométrica máxima (kgf).")
-                Text("• N/kg: força normalizada pelo peso corporal, para comparar pacientes e sessões.")
-                Text("• Assimetria: diferença percentual entre os lados. Verde ≤10%, amarelo 10–15%, vermelho >15%.")
-                Text("• CV: variação entre tentativas do mesmo lado; valores baixos indicam medidas consistentes.")
+                Text("• N/kg e Torque (N·m): força normalizada pelo peso corporal e torque (F × braço de alavanca), para comparar sessões.")
+                Text("• Assimetria e LSI: diferença entre os lados (verde ≤10%, amarelo 10–15%, vermelho >15%). LSI = acometido ÷ não acometido × 100%.")
+                Text("• CV e EVA: CV indica consistência entre tentativas; EVA (0–10) registra a dor relatada durante o teste.")
             }
             .font(.system(size: 8))
             .foregroundStyle(.secondary)
