@@ -3,6 +3,14 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      capturas:
+        description: "Gerar capturas de tela no simulador"
+        type: boolean
+        default: false
+concurrency:
+  group: build
+  cancel-in-progress: true
 jobs:
   build:
     runs-on: macos-15
@@ -28,17 +36,20 @@ jobs:
           name: Dinamometro-ipa
           path: Dinamometro.ipa
       - name: Criar e ligar simulador
+        if: ${{ inputs.capturas }}
         run: |
           UDID=$(xcrun simctl create shot "iPhone 16")
           echo "UDID=$UDID" >> $GITHUB_ENV
           xcrun simctl boot "$UDID"
           xcrun simctl bootstatus "$UDID" -b
       - name: Compilar para simulador
+        if: ${{ inputs.capturas }}
         run: |
           xcodebuild -project Dinamometro.xcodeproj -scheme Dinamometro \
             -configuration Debug -sdk iphonesimulator -destination "id=$UDID" \
             -derivedDataPath simbuild CODE_SIGNING_ALLOWED=NO build
       - name: Capturar telas
+        if: ${{ inputs.capturas }}
         run: |
           APP=simbuild/Build/Products/Debug-iphonesimulator/Dinamometro.app
           BID=com.alysontavares.dinamometro
@@ -68,7 +79,7 @@ jobs:
           xcrun simctl ui "$UDID" appearance dark
           shoot 5-tela-inicial-escuro ""
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: ${{ inputs.capturas }}
         with:
           name: capturas-de-tela
           path: shots/
