@@ -126,6 +126,7 @@ struct RecordView: View {
     let bodyWeight: Double?
     @Binding var test: String
     @Binding var side: String
+    @Binding var battery: EvaluationBattery?
     @Environment(\.dismiss) private var dismiss
 
     @AppStorage("recMode") private var mode = "max"
@@ -140,6 +141,7 @@ struct RecordView: View {
     @State private var positionText = ""
     @State private var painEVA: Int? = nil
     @State private var showProtocol = false
+    @State private var showGuide = false
     @State private var trialToDelete: Trial?
 
     private var busy: Bool { rec.phase == .countdown || rec.phase == .recording }
@@ -162,6 +164,20 @@ struct RecordView: View {
             .sorted { $0.date < $1.date }
     }
 
+    private var oppositeSideHasTrialToday: Bool {
+        let other = side == "D" ? "E" : "D"
+        let cal = Calendar.current
+        return store.trials(for: patient).contains {
+            $0.test == test && $0.side == other && cal.isDateInToday($0.date)
+                && ($0.isEndurance == (mode == "endurance"))
+        }
+    }
+
+    private var nextBatteryTest: String? {
+        guard let b = battery, let idx = b.tests.firstIndex(of: test), idx + 1 < b.tests.count else { return nil }
+        return b.tests[idx + 1]
+    }
+
     private var attemptsToday: Int { savedTodayForCurrent.count }
 
     var body: some View {
@@ -169,6 +185,9 @@ struct RecordView: View {
             ScrollView {
                 VStack(spacing: 12) {
                     if !busy && rec.phase != .done {
+                        if let b = battery {
+                            batteryCard(b)
+                        }
                         if scale.connected && scale.current >= 0.5 {
                             tareWarningBanner
                         }
@@ -204,6 +223,12 @@ struct RecordView: View {
                 }
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
                     Button {
+                        showGuide = true
+                    } label: {
+                        Image(systemName: "questionmark.circle")
+                    }
+                    .disabled(busy)
+                    Button {
                         soundCues.toggle()
                     } label: {
                         Image(systemName: soundCues ? "speaker.wave.2.fill" : "speaker.slash")
@@ -211,6 +236,9 @@ struct RecordView: View {
                     .disabled(busy)
                     Button("Tarar") { scale.doTare() }.disabled(busy)
                 }
+            }
+            .sheet(isPresented: $showGuide) {
+                TestGuideSheet(selectedTest: test)
             }
             .confirmationDialog(
                 trialToDelete.map { "Apagar tentativa de \(Fmt.kg($0.peak)) kgf?" } ?? "Apagar tentativa?",
@@ -272,6 +300,85 @@ struct RecordView: View {
             info.positions.removeValue(forKey: test)
         }
         store.setInfo(patient, info)
+    }
+
+    // MARK: - Bateria pronta (sequência guiada)
+
+    private func batteryStatus(for testName: String) -> (right: Bool, left: Bool) {
+        let cal = Calendar.current
+        let today = store.trials(for: patient).filter { $0.test == testName && cal.isDateInToday($0.date) && !$0.isEndurance }
+        return (today.contains { $0.side == "D" }, today.contains { $0.side == "E" })
+    }
+
+    private func batteryCard(_ b: EvaluationBattery) -> some View {
+        let idx = b.tests.firstIndex(of: test) ?? 0
+        let doneCount = b.tests.filter {
+            let st = batteryStatus(for: $0)
+            return st.right && st.left
+        }.count
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label(b.name, systemImage: b.icon)
+                    .font(.subheadline.bold())
+                    .foregroundStyle(Theme.brand)
+                Spacer()
+                Text("\(doneCount)/\(b.tests.count) completos")
+                    .font(.caption.bold())
+                    .foregroundStyle(.secondary)
+                Button("Sair") { battery = nil }
+                    .font(.caption)
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(Array(b.tests.enumerated()), id: \.offset) { i, name in
+                        let st = batteryStatus(for: name)
+                        let both = st.right && st.left
+                        let one = st.right || st.left
+                        let isCurrent = name == test
+                        Button {
+                            test = name
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: both ? "checkmark.circle.fill" : (one ? "circle.lefthalf.filled" : "circle"))
+                                    .font(.caption2)
+                                    .foregroundStyle(both ? Theme.good : (one ? Theme.warn : .secondary))
+                                Text("\(i + 1). \(name)")
+                                    .font(.caption2.weight(isCurrent ? .bold : .regular))
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(isCurrent ? Theme.brandSoft : Color(.tertiarySystemGroupedBackground), in: Capsule())
+                            .overlay(Capsule().stroke(isCurrent ? Theme.brand : Color.clear, lineWidth: 1.2))
+                            .foregroundStyle(isCurrent ? Theme.brand : .primary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            HStack {
+                Button {
+                    if idx > 0 { test = b.tests[idx - 1] }
+                } label: {
+                    Label("Anterior", systemImage: "chevron.left")
+                }
+                .disabled(idx == 0)
+                Spacer()
+                Text("Teste \(idx + 1) de \(b.tests.count)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    if idx + 1 < b.tests.count { test = b.tests[idx + 1] }
+                } label: {
+                    Label("Próximo", systemImage: "chevron.right")
+                }
+                .disabled(idx + 1 >= b.tests.count)
+            }
+            .font(.caption.bold())
+        }
+        .card()
     }
 
     // MARK: - Banners de segurança e descanso
@@ -628,15 +735,27 @@ struct RecordView: View {
                     Text("Salvar").frame(maxWidth: .infinity).padding(.vertical, 10)
                 }
                 .buttonStyle(.bordered)
-                Button {
-                    save()
-                    side = side == "D" ? "E" : "D"
-                    rec.reset()
-                } label: {
-                    Text("Salvar e ir p/ \(side == "D" ? "Esq" : "Dir")")
-                        .bold().frame(maxWidth: .infinity).padding(.vertical, 10)
+                if let nextTest = nextBatteryTest, oppositeSideHasTrialToday {
+                    Button {
+                        save()
+                        test = nextTest
+                        rec.reset()
+                    } label: {
+                        Text("Salvar e próximo")
+                            .bold().frame(maxWidth: .infinity).padding(.vertical, 10)
+                    }
+                    .buttonStyle(.borderedProminent)
+                } else {
+                    Button {
+                        save()
+                        side = side == "D" ? "E" : "D"
+                        rec.reset()
+                    } label: {
+                        Text("Salvar e ir p/ \(side == "D" ? "Esq" : "Dir")")
+                            .bold().frame(maxWidth: .infinity).padding(.vertical, 10)
+                    }
+                    .buttonStyle(.borderedProminent)
                 }
-                .buttonStyle(.borderedProminent)
             }
             .font(.subheadline)
         }

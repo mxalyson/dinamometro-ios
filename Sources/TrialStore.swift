@@ -434,6 +434,57 @@ final class TrialStore: ObservableObject {
         return out
     }
 
+    // MARK: - Backup e restauração (arquivo único JSON)
+
+    struct BackupPayload: Codable {
+        var version: Int = 1
+        var exportedAt: Date = Date()
+        var patients: [String: PatientInfo]
+        var trials: [Trial]
+    }
+
+    func exportBackupFile() -> URL? {
+        let payload = BackupPayload(patients: patients, trials: trials)
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted]
+        guard let data = try? enc.encode(payload) else { return nil }
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd"
+        let name = "Dinamometro_Backup_\(df.string(from: Date())).json"
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        do {
+            try data.write(to: out, options: .atomic)
+            return out
+        } catch {
+            return nil
+        }
+    }
+
+    @discardableResult
+    func importBackup(from url: URL, replace: Bool) throws -> (patients: Int, trials: Int) {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        let data = try Data(contentsOf: url)
+        let payload = try JSONDecoder().decode(BackupPayload.self, from: data)
+        if replace {
+            patients = payload.patients
+            trials = payload.trials.sorted { $0.date > $1.date }
+            return (payload.patients.count, payload.trials.count)
+        } else {
+            var mergedPatients = patients
+            for (k, v) in payload.patients {
+                if mergedPatients[k] == nil {
+                    mergedPatients[k] = v
+                }
+            }
+            let existingIds = Set(trials.map(\.id))
+            let newTrials = payload.trials.filter { !existingIds.contains($0.id) }
+            patients = mergedPatients
+            trials = (trials + newTrials).sorted { $0.date > $1.date }
+            return (payload.patients.count, newTrials.count)
+        }
+    }
+
     // MARK: - Demonstração (simulador / capturas de tela)
 
     private func loadDemo() {

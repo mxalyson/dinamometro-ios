@@ -19,7 +19,9 @@ struct ContentView: View {
     @AppStorage("bodyWeight") private var bodyWeightText = ""
     @State private var test = testOptions[0]
     @State private var side = "D"
+    @State private var activeBattery: EvaluationBattery? = nil
     @State private var showRecord = false
+    @State private var showGuide = false
     @State private var showPatients = false
     @State private var showNewPatient = false
     @State private var shareURL: URL?
@@ -66,14 +68,15 @@ struct ContentView: View {
                         Image(uiImage: img).resizable().scaledToFit().frame(height: 28)
                     }
                 }
-                ToolbarItem(placement: .navigationBarTrailing) {
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    Button { showGuide = true } label: { Image(systemName: "book") }
                     Button { path.append(.settings) } label: { Image(systemName: "gearshape") }
                 }
             }
             .navigationDestination(for: Route.self) { r in
                 switch r {
                 case .summary: SummaryView(store: store, patient: currentPatient)
-                case .settings: SettingsView()
+                case .settings: SettingsView(store: store)
                 }
             }
         }
@@ -101,7 +104,10 @@ struct ContentView: View {
         }
         .fullScreenCover(isPresented: $showRecord) {
             RecordView(scale: scale, store: store, rec: rec, patient: currentPatient,
-                       bodyWeight: bodyWeight, test: $test, side: $side)
+                       bodyWeight: bodyWeight, test: $test, side: $side, battery: $activeBattery)
+        }
+        .sheet(isPresented: $showGuide) {
+            TestGuideSheet(selectedTest: test)
         }
         .sheet(isPresented: $showPatients) {
             PatientsView(store: store, selectedPatient: $patient) { chosen in
@@ -116,6 +122,19 @@ struct ContentView: View {
         .sheet(isPresented: $showShare) {
             if let url = shareURL { ActivityView(items: [url]) }
         }
+    }
+
+    private func startBattery(_ b: EvaluationBattery) {
+        activeBattery = b
+        if let first = b.tests.first { test = first }
+        let injured = store.info(currentPatient).injuredSide
+        // Começa pelo lado saudável quando há lado acometido definido
+        if injured == "Direito" {
+            side = "E"
+        } else if injured == "Esquerdo" {
+            side = "D"
+        }
+        showRecord = true
     }
 
     private func selectPatient(_ name: String) {
@@ -166,7 +185,10 @@ struct ContentView: View {
                 stat(bodyWeight.map { String(format: "%.2f", scale.peak * Trial.g / $0) } ?? "–", "N/kg")
             }
 
-            Button { showRecord = true } label: {
+            Button {
+                activeBattery = nil
+                showRecord = true
+            } label: {
                 Label("Iniciar teste", systemImage: "record.circle")
                     .font(.title3.bold())
                     .frame(maxWidth: .infinity)
@@ -174,6 +196,30 @@ struct ContentView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(Theme.brand)
+
+            HStack(spacing: 8) {
+                Menu {
+                    ForEach(EvaluationBattery.presets) { b in
+                        Button {
+                            startBattery(b)
+                        } label: {
+                            Label("\(b.name) (\(b.tests.count) testes)", systemImage: b.icon)
+                        }
+                    }
+                } label: {
+                    Label("Bateria pronta", systemImage: "list.bullet.clipboard")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+
+                Button {
+                    showGuide = true
+                } label: {
+                    Label("Guia", systemImage: "book")
+                }
+                .buttonStyle(.bordered)
+            }
+            .font(.subheadline)
 
             HStack {
                 Button("Tarar") { scale.doTare() }

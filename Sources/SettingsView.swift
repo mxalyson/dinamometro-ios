@@ -1,5 +1,6 @@
 import SwiftUI
 import PhotosUI
+import UniformTypeIdentifiers
 
 /// Logo do profissional, salva em Documents/logo.png.
 final class LogoStore: ObservableObject {
@@ -40,6 +41,7 @@ enum ProfileKeys {
 }
 
 struct SettingsView: View {
+    @ObservedObject var store: TrialStore
     @ObservedObject var logo = LogoStore.shared
     @AppStorage(ProfileKeys.clinic) private var clinic = ""
     @AppStorage(ProfileKeys.pro) private var pro = "Alyson Tavares"
@@ -49,8 +51,59 @@ struct SettingsView: View {
     @AppStorage("soundCues") private var soundCues = true
     @State private var pick: PhotosPickerItem?
 
+    @State private var backupURL: URL?
+    @State private var showShareBackup = false
+    @State private var showImporter = false
+    @State private var replaceOnImport = false
+    @State private var backupAlertMessage: String?
+    @State private var showGuide = false
+
     var body: some View {
         Form {
+            Section {
+                HStack {
+                    Text("Dados salvos")
+                    Spacer()
+                    Text("\(store.allPatients.count) pacientes · \(store.trials.count) tentativas")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Button {
+                    if let url = store.exportBackupFile() {
+                        backupURL = url
+                        showShareBackup = true
+                    } else {
+                        backupAlertMessage = "Não foi possível gerar o arquivo de backup."
+                    }
+                } label: {
+                    Label("Fazer backup (arquivo JSON)", systemImage: "arrow.up.doc")
+                }
+                Button {
+                    replaceOnImport = false
+                    showImporter = true
+                } label: {
+                    Label("Restaurar backup (mesclar dados)", systemImage: "arrow.down.doc")
+                }
+                Button(role: .destructive) {
+                    replaceOnImport = true
+                    showImporter = true
+                } label: {
+                    Label("Restaurar backup (substituir tudo)", systemImage: "arrow.counterclockwise")
+                }
+            } header: {
+                Text("Backup e restauração")
+            } footer: {
+                Text("Salve o arquivo no iCloud Drive ou Arquivos antes de reinstalar o app ou trocar de iPhone. \"Mesclar\" adiciona os dados do backup sem apagar o que já está no aparelho.")
+            }
+
+            Section("Guia de avaliação") {
+                Button {
+                    showGuide = true
+                } label: {
+                    Label("Abrir guia ilustrado dos 13 testes", systemImage: "book")
+                }
+            }
+
             Section("Logo do relatório") {
                 HStack {
                     Spacer()
@@ -108,6 +161,34 @@ struct SettingsView: View {
                     await MainActor.run { logo.save(img) }
                 }
             }
+        }
+        .sheet(isPresented: $showShareBackup) {
+            if let url = backupURL { ActivityView(items: [url]) }
+        }
+        .sheet(isPresented: $showGuide) {
+            TestGuideSheet(selectedTest: testOptions[0])
+        }
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json]) { result in
+            switch result {
+            case .success(let url):
+                do {
+                    let res = try store.importBackup(from: url, replace: replaceOnImport)
+                    let mode = replaceOnImport ? "substituídos" : "mesclados"
+                    backupAlertMessage = "Backup restaurado (\(mode)): \(res.patients) pacientes e \(res.trials) tentativas importadas."
+                } catch {
+                    backupAlertMessage = "Arquivo inválido ou incompatível: \(error.localizedDescription)"
+                }
+            case .failure(let err):
+                backupAlertMessage = "Não foi possível abrir o arquivo: \(err.localizedDescription)"
+            }
+        }
+        .alert("Backup", isPresented: Binding(
+            get: { backupAlertMessage != nil },
+            set: { if !$0 { backupAlertMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) { backupAlertMessage = nil }
+        } message: {
+            Text(backupAlertMessage ?? "")
         }
     }
 }
