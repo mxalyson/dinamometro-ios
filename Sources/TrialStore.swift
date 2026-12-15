@@ -9,6 +9,10 @@ struct Trial: Identifiable, Codable {
     var peak: Double
     var bodyWeight: Double?
     var curve: [[Double]]
+    /// nil ou "max" = força máxima (CIVM); "endurance" = resistência (repetições)
+    var kind: String? = nil
+
+    var isEndurance: Bool { kind == "endurance" }
 
     static let g = 9.80665
     var peakN: Double { peak * Trial.g }
@@ -145,7 +149,7 @@ final class TrialStore: ObservableObject {
     func summaries(for patient: String, on day: Date? = nil) -> [TestSummary] {
         guard let day = day ?? lastSessionDate(for: patient) else { return [] }
         let cal = Calendar.current
-        let list = trials(for: patient).filter { cal.isDate($0.date, inSameDayAs: day) }
+        let list = trials(for: patient).filter { cal.isDate($0.date, inSameDayAs: day) && !$0.isEndurance }
             .sorted { $0.date < $1.date }
         var tests: [String] = []
         for t in list where !tests.contains(t.test) { tests.append(t.test) }
@@ -157,6 +161,28 @@ final class TrialStore: ObservableObject {
                         bodyWeight: list.last { $0.bodyWeight != nil }?.bodyWeight)
         }
     }
+
+    /// Testes de resistência da sessão (mais recente, se day == nil).
+    func endurance(for patient: String, on day: Date? = nil) -> [Trial] {
+        guard let day = day ?? lastSessionDate(for: patient) else { return [] }
+        let cal = Calendar.current
+        return trials(for: patient)
+            .filter { $0.isEndurance && cal.isDate($0.date, inSameDayAs: day) }
+            .sorted { $0.date < $1.date }
+    }
+
+    /// Referências das razões (Ajustes). nil = sem referência.
+    static func ratioReference(_ name: String) -> Double? {
+        let key = "ref_" + name
+        if let s = UserDefaults.standard.string(forKey: key) {
+            return Double(s.replacingOccurrences(of: ",", with: "."))
+        }
+        return defaultRefs[name]
+    }
+    static let defaultRefs: [String: Double] = [
+        "Isquiotibiais/Quadríceps (I/Q)": 0.60,
+        "RE/RI de ombro": 0.70
+    ]
 
     /// Resumo da sessão anterior à mais recente (para evolução).
     func previousSummaries(for patient: String) -> (Date, [TestSummary])? {
@@ -248,6 +274,26 @@ final class TrialStore: ObservableObject {
                                  bodyWeight: 62, curve: curve(p)))
             }
         }
+        func enduranceCurve(_ peaks: [Double]) -> [[Double]] {
+            var c: [[Double]] = []
+            var t = 0.0
+            for p in peaks {
+                for k in 0..<35 {   // 5 s de contração
+                    let tt = Double(k) / 7.0
+                    let rise = min(1, tt / 0.9)
+                    let fall = tt > 4.3 ? max(0, 1 - (tt - 4.3) / 0.6) : 1
+                    c.append([t + tt, p * sin(rise * .pi / 2) * fall * (1 - 0.06 * tt / 5)])
+                }
+                t += 5
+                for k in 0..<28 { c.append([t + Double(k) / 7.0, 0.2]) }   // 4 s de descanso
+                t += 4
+            }
+            return c
+        }
+        out.append(Trial(date: now, patient: n, test: "Flexão joelho", side: "D", peak: 21.4,
+                         bodyWeight: 62, curve: enduranceCurve([21.4, 20.1, 19.0]), kind: "endurance"))
+        out.append(Trial(date: now, patient: n, test: "Flexão joelho", side: "E", peak: 18.6,
+                         bodyWeight: 62, curve: enduranceCurve([18.6, 16.9, 15.2]), kind: "endurance"))
         trials = out
         patients = [n: PatientInfo(age: "34", sex: "Feminino", dominance: "Direito",
                                    diagnosis: "Dor patelofemoral à esquerda",

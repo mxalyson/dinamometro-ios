@@ -2,30 +2,6 @@ import SwiftUI
 import Charts
 import UIKit
 
-final class Recorder: ObservableObject {
-    @Published var active = false
-    @Published var remaining = 0
-    @Published private(set) var peak: Double = 0
-    @Published private(set) var curve: [[Double]] = []
-    private var t0: Double?
-
-    func begin() {
-        peak = 0
-        curve = []
-        t0 = nil
-        active = true
-    }
-
-    func feed(t: Double, kg: Double) {
-        guard active else { return }
-        if t0 == nil { t0 = t }
-        curve.append([t - (t0 ?? t), kg])
-        if kg > peak { peak = kg }
-    }
-
-    func end() { active = false }
-}
-
 let testOptions = [
     "Abdução quadril", "Adução quadril", "Extensão quadril", "Flexão quadril",
     "RE quadril", "RI quadril", "Extensão joelho", "Flexão joelho",
@@ -43,7 +19,7 @@ struct ContentView: View {
     @AppStorage("bodyWeight") private var bodyWeightText = ""
     @State private var test = testOptions[0]
     @State private var side = "D"
-    @State private var duration = 5
+    @State private var showRecord = false
     @State private var shareURL: URL?
     @State private var showShare = false
     @State private var confirmClear = false
@@ -61,20 +37,14 @@ struct ContentView: View {
                 ScrollView {
                     VStack(spacing: 14) {
                         liveCard
-                        chartCard
                         setupCard
-                        recordCard.id("record")
+                        chartCard
                         resultsCard.id("results")
                         debugCard
                     }
                     .padding()
                 }
                 .onAppear {
-                    if ProcessInfo.processInfo.arguments.contains("-showLastTrial") {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                            proxy.scrollTo("record", anchor: .center)
-                        }
-                    }
                     if ProcessInfo.processInfo.arguments.contains("-showResults") {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                             proxy.scrollTo("results", anchor: .top)
@@ -108,9 +78,7 @@ struct ContentView: View {
             UIApplication.shared.isIdleTimerDisabled = true
             let args = ProcessInfo.processInfo.arguments
             if args.contains("-showSummary") { path = [.summary] }
-            if args.contains("-showLastTrial") {
-                lastTrial = store.trials.last { $0.test == "Abdução quadril" && $0.side == "E" }
-            }
+            if args.contains("-showRecord") { showRecord = true }
             if args.contains("-exportDemoPDF") {
                 let dest = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
                     .appendingPathComponent("relatorio_demo.pdf")
@@ -119,11 +87,16 @@ struct ContentView: View {
                                                      info: store.info(currentPatient),
                                                      summaries: store.summaries(for: currentPatient),
                                                      previous: store.previousSummaries(for: currentPatient),
-                                                     logo: LogoStore.shared.image), to: dest,
+                                                     logo: LogoStore.shared.image,
+                                                     endurance: store.endurance(for: currentPatient)), to: dest,
                                           pngDir: dest.deletingLastPathComponent())
             }
             let r = rec
             scale.onSample = { [weak r] t, kg in r?.feed(t: t, kg: kg) }
+        }
+        .fullScreenCover(isPresented: $showRecord) {
+            RecordView(scale: scale, store: store, rec: rec, patient: currentPatient,
+                       bodyWeight: bodyWeight, test: $test, side: $side)
         }
         .sheet(isPresented: $showShare) {
             if let url = shareURL { ActivityView(items: [url]) }
@@ -153,6 +126,15 @@ struct ContentView: View {
                 stat(bodyWeight.map { String(format: "%.2f", scale.peak * Trial.g / $0) } ?? "–", "N/kg")
             }
 
+            Button { showRecord = true } label: {
+                Label("Iniciar teste", systemImage: "record.circle")
+                    .font(.title3.bold())
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Theme.brand)
+
             HStack {
                 Button("Tarar") { scale.doTare() }
                     .buttonStyle(.bordered)
@@ -161,6 +143,7 @@ struct ContentView: View {
                 Button("Reconectar") { scale.startScan() }
                     .buttonStyle(.bordered)
             }
+            .font(.subheadline)
         }
         .frame(maxWidth: .infinity)
         .card()
@@ -199,40 +182,6 @@ struct ContentView: View {
         .card()
     }
 
-    // MARK: - Curva da gravação
-
-    @State private var lastTrial: Trial?
-
-    @ViewBuilder
-    private var recordCard: some View {
-        if rec.active {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Label("Gravando \(test) · \(side)", systemImage: "record.circle")
-                        .font(.subheadline.bold()).foregroundStyle(Theme.bad)
-                    Spacer()
-                    Text("\(rec.remaining) s").font(.title3.bold()).monospacedDigit()
-                }
-                CurveChart(series: [.init(name: side, curve: rec.curve, color: Theme.brand)],
-                           duration: Double(duration), peak: rec.peak)
-                    .frame(height: 200)
-            }
-            .card()
-        } else if let t = lastTrial {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("Última tentativa: \(t.test) · \(t.side)").font(.subheadline.bold())
-                    Spacer()
-                    Text("\(Fmt.kg(t.peak)) kgf").font(.title3.bold()).foregroundStyle(Theme.brand)
-                }
-                CurveChart(series: [.init(name: t.side, curve: t.curve, color: Theme.brand)],
-                           duration: Double(duration), peak: t.peak)
-                    .frame(height: 200)
-            }
-            .card()
-        }
-    }
-
     // MARK: - Configuração do teste
 
     private var setupCard: some View {
@@ -261,29 +210,6 @@ struct ContentView: View {
             }
             .font(.subheadline)
 
-            Picker("Teste", selection: $test) {
-                ForEach(testOptions, id: \.self) { Text($0) }
-            }
-            .pickerStyle(.menu)
-
-            Picker("Lado", selection: $side) {
-                Text("Direito").tag("D")
-                Text("Esquerdo").tag("E")
-            }
-            .pickerStyle(.segmented)
-
-            Stepper("Duração: \(duration) s", value: $duration, in: 3...10)
-
-            Button {
-                record()
-            } label: {
-                Text(rec.active ? "Gravando… \(rec.remaining) s" : "● Gravar tentativa")
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(rec.active ? Theme.bad : Theme.brand)
-            .disabled(rec.active || !scale.connected)
         }
         .card()
     }
@@ -296,24 +222,6 @@ struct ContentView: View {
                 i[keyPath: kp] = v
                 store.setInfo(currentPatient, i)
             })
-    }
-
-    private func record() {
-        rec.begin()
-        rec.remaining = duration
-        Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { timer in
-            rec.remaining -= 1
-            if rec.remaining <= 0 {
-                timer.invalidate()
-                rec.end()
-                let name = patient.trimmingCharacters(in: .whitespaces)
-                let t = Trial(patient: name.isEmpty ? "Sem nome" : name,
-                              test: test, side: side, peak: rec.peak,
-                              bodyWeight: bodyWeight, curve: rec.curve)
-                store.trials.insert(t, at: 0)
-                lastTrial = t
-            }
-        }
     }
 
     // MARK: - Resultados
@@ -335,7 +243,7 @@ struct ContentView: View {
             ForEach(list) { t in
                 HStack {
                     VStack(alignment: .leading) {
-                        Text("\(t.test) · \(t.side)").font(.subheadline.bold())
+                        Text("\(t.test) · \(t.side)\(t.isEndurance ? " · resistência" : "")").font(.subheadline.bold())
                         Text(t.date, style: .date).font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()

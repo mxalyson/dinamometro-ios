@@ -78,6 +78,15 @@ struct SettingsView: View {
                     .keyboardType(.phonePad)
             }
             Section {
+                ForEach(TrialStore.ratioPairs, id: \.0) { pair in
+                    RefField(name: pair.0)
+                }
+            } header: {
+                Text("Referências das razões")
+            } footer: {
+                Text("Usadas para colorir o mapa de desequilíbrio. Deixe em branco para não usar referência. Ajuste conforme o seu protocolo.")
+            }
+            Section {
                 Text("Dica: use a logo em PNG com fundo transparente para ficar mais bonita no relatório.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
@@ -95,6 +104,29 @@ struct SettingsView: View {
                     await MainActor.run { logo.save(img) }
                 }
             }
+        }
+    }
+}
+
+private struct RefField: View {
+    let name: String
+    @State private var text = ""
+
+    var body: some View {
+        HStack {
+            Text(name).font(.subheadline)
+            Spacer()
+            TextField("–", text: $text)
+                .keyboardType(.decimalPad)
+                .multilineTextAlignment(.trailing)
+                .frame(width: 70)
+                .onChange(of: text) { v in
+                    UserDefaults.standard.set(v, forKey: "ref_" + name)
+                }
+        }
+        .onAppear {
+            text = UserDefaults.standard.string(forKey: "ref_" + name)
+                ?? TrialStore.defaultRefs[name].map { String(format: "%.2f", $0) } ?? ""
         }
     }
 }

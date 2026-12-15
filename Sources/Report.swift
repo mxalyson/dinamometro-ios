@@ -9,6 +9,7 @@ struct ReportData {
     let summaries: [TestSummary]
     let previous: (Date, [TestSummary])?
     let logo: UIImage?
+    var endurance: [Trial] = []
 
     var bodyWeight: Double? { summaries.compactMap(\.bodyWeight).first }
     var ratios: [RatioRow] { TrialStore.ratios(summaries) }
@@ -16,6 +17,9 @@ struct ReportData {
         guard let p = previous else { return [] }
         return TrialStore.evolution(current: summaries, previous: p.1)
     }
+
+    /// Mapa de desequilíbrio agonista/antagonista (usa as referências dos Ajustes).
+    var imbalanceHighlights: [Highlight] { Imbalance.highlights(summaries) }
 
     var findings: [(String, Color)] {
         var out: [(String, Color)] = []
@@ -32,6 +36,15 @@ struct ReportData {
             let tag = a > 15 ? "assimetria relevante" : "atenção"
             out.append((String(format: "%@: déficit de %.1f%% no lado %@ (%@).", s.test, a, lado, tag),
                         Theme.severity(a)))
+        }
+        for r in ratios {
+            guard let ref = TrialStore.ratioReference(r.name) else { continue }
+            for (lado, v) in [("direito", r.right), ("esquerdo", r.left)] {
+                if let v, v < ref * 0.9 {
+                    out.append((String(format: "%@ baixa no lado %@ (%.2f; referência %.2f).", r.name, lado, v, ref),
+                                Theme.warn))
+                }
+            }
         }
         if let best = evolution.compactMap({ e -> (String, Double)? in
             let ds = [e.delta(e.prevRight, e.curRight), e.delta(e.prevLeft, e.curLeft)].compactMap { $0 }
@@ -271,6 +284,18 @@ private struct DetailCard: View {
                 .frame(height: 85)
                 attempts("Dir", "D")
                 attempts("Esq", "E")
+                metrics("Dir", s.bestRight)
+                metrics("Esq", s.bestLeft)
+            }
+        }
+    }
+
+    private func metrics(_ label: String, _ t: Trial?) -> some View {
+        Group {
+            if let m = t?.metrics {
+                Text("\(label) (melhor): média \(Fmt.kg(m.meanForce)) · até o pico \(String(format: "%.1f", m.timeToPeak)) s · contração \(String(format: "%.1f", m.contractionTime)) s · impulso \(String(format: "%.0f", m.impulse)) kgf·s · fadiga \(String(format: "%.0f", m.fatigue))% · RFD* \(m.rfd.map { String(format: "%.0f", $0) } ?? "–") kgf/s")
+                    .font(.system(size: 6.5))
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -297,11 +322,61 @@ private struct DetailPage: View {
     var body: some View {
         PageShell(data: data, first: false, page: page, pages: pages) {
             SectionTitle(text: "Detalhamento por teste")
-            Text("Curvas força × tempo da melhor tentativa de cada lado e todas as tentativas registradas (kgf).")
+            Text("Curvas força × tempo da melhor tentativa de cada lado e todas as tentativas registradas (kgf). * RFD estimada: a célula de carga envia ~7 leituras/s; usar apenas como orientação.")
                 .font(.system(size: 8)).foregroundStyle(.secondary)
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
                       alignment: .leading, spacing: 12) {
                 ForEach(chunk) { DetailCard(s: $0) }
+            }
+        }
+    }
+}
+
+// MARK: - Página de resistência
+
+private struct EndurancePage: View {
+    let data: ReportData
+    let chunk: [Trial]
+    let page: Int
+    let pages: Int
+
+    var body: some View {
+        PageShell(data: data, first: false, page: page, pages: pages) {
+            SectionTitle(text: "Dinâmica e desempenho muscular (resistência)")
+            Text("Repetições de contração isométrica máxima com descanso. Queda = redução do pico da 1ª para a última repetição.")
+                .font(.system(size: 8)).foregroundStyle(.secondary)
+            ForEach(chunk) { t in
+                Box {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("\(t.test) · \(t.side == "D" ? "Direito" : "Esquerdo")")
+                            .font(.system(size: 11, weight: .bold))
+                        CurveChart(series: [.init(name: t.side, curve: t.curve, color: Theme.brand)], compact: true)
+                            .frame(height: 110)
+                        if let e = t.enduranceMetrics {
+                            let cols: [(String, String)] = [
+                                ("Data", Fmt.dateTime.string(from: t.date)),
+                                ("Máximo", Fmt.kg(e.peak) + " kgf"),
+                                ("Tempo contração", String(format: "%.1f s", e.contractionTime)),
+                                ("Média", Fmt.kg(e.meanForce) + " kgf"),
+                                ("Tempo total", String(format: "%.0f s", e.totalTime)),
+                                ("Repetições", "\(e.reps.count)"),
+                                ("Queda", String(format: "%.0f%%", e.drop)),
+                                ("RFD*", e.rfd.map { String(format: "%.0f kgf/s", $0) } ?? "–")
+                            ]
+                            HStack(alignment: .top, spacing: 4) {
+                                ForEach(cols.indices, id: \.self) { i in
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(cols[i].0).font(.system(size: 6.5)).foregroundStyle(Theme.brand)
+                                        Text(cols[i].1).font(.system(size: 8, weight: .semibold))
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                            Text("Picos por repetição: " + e.reps.map { Fmt.kg($0.peak) }.joined(separator: " → ") + " kgf")
+                                .font(.system(size: 7)).foregroundStyle(.secondary)
+                        }
+                    }
+                }
             }
         }
     }
@@ -322,16 +397,30 @@ private struct ClosingPage: View {
             if !data.ratios.isEmpty {
                 SectionTitle(text: "Razões agonista/antagonista")
                 Box {
-                    VStack(spacing: 0) {
-                        row(["Razão", "Direito", "Esquerdo"], bold: true)
-                        ForEach(data.ratios) { r in
-                            row([r.name,
-                                 r.right.map { String(format: "%.2f", $0) } ?? "–",
-                                 r.left.map { String(format: "%.2f", $0) } ?? "–"])
+                    HStack(alignment: .center, spacing: 12) {
+                        VStack(spacing: 0) {
+                            row(["Razão", "Direito", "Esquerdo", "Ref."], bold: true)
+                            ForEach(data.ratios) { r in
+                                row([r.name,
+                                     r.right.map { String(format: "%.2f", $0) } ?? "–",
+                                     r.left.map { String(format: "%.2f", $0) } ?? "–",
+                                     TrialStore.ratioReference(r.name).map { String(format: "%.2f", $0) } ?? "–"])
+                            }
+                        }
+                        if !data.imbalanceHighlights.isEmpty {
+                            VStack(spacing: 3) {
+                                HStack(spacing: 4) {
+                                    BodyFigure(front: true, highlights: data.imbalanceHighlights)
+                                    BodyFigure(front: false, highlights: data.imbalanceHighlights)
+                                }
+                                .frame(width: 150, height: 150)
+                                Text("Verde = equilibrado · Vermelho = grupo relativamente fraco")
+                                    .font(.system(size: 6)).foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
-                Text("Razão = pico do 1º grupo ÷ pico do 2º grupo, no mesmo lado. Interpretar conforme o protocolo e a posição de teste usados.")
+                Text("Razão = pico do 1º grupo ÷ pico do 2º grupo, no mesmo lado. Referências configuráveis em Ajustes; interpretar conforme o protocolo e a posição de teste usados.")
                     .font(.system(size: 7)).foregroundStyle(.secondary)
             }
 
@@ -353,7 +442,7 @@ private struct ClosingPage: View {
             Box {
                 Text(data.info.notes.isEmpty ? " \n \n " : data.info.notes)
                     .font(.system(size: 10))
-                    .frame(maxWidth: .infinity, minHeight: 70, alignment: .topLeading)
+                    .frame(maxWidth: .infinity, minHeight: 50, alignment: .topLeading)
             }
 
             SectionTitle(text: "Como ler este relatório")
@@ -412,7 +501,13 @@ enum ReportBuilder {
             chunks.append(Array(rest.prefix(perPage)))
             rest = Array(rest.dropFirst(perPage))
         }
-        let pages = 1 + chunks.count + 1
+        var eChunks: [[Trial]] = []
+        var eRest = data.endurance
+        while !eRest.isEmpty {
+            eChunks.append(Array(eRest.prefix(3)))
+            eRest = Array(eRest.dropFirst(3))
+        }
+        let pages = 1 + chunks.count + eChunks.count + 1
 
         let safe = data.patient.replacingOccurrences(of: " ", with: "_")
         let url = dest ?? FileManager.default.temporaryDirectory
@@ -421,6 +516,9 @@ enum ReportBuilder {
         var views: [AnyView] = [AnyView(CoverPage(data: data, pages: pages))]
         for (i, c) in chunks.enumerated() {
             views.append(AnyView(DetailPage(data: data, chunk: c, page: i + 2, pages: pages)))
+        }
+        for (i, c) in eChunks.enumerated() {
+            views.append(AnyView(EndurancePage(data: data, chunk: c, page: 2 + chunks.count + i, pages: pages)))
         }
         views.append(AnyView(ClosingPage(data: data, page: pages, pages: pages)))
 

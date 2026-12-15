@@ -167,3 +167,28 @@ struct BodyMapView: View {
         }
     }
 }
+
+/// Colore agonista/antagonista conforme a razão e a referência dos Ajustes.
+enum Imbalance {
+    static func highlights(_ list: [TestSummary]) -> [Highlight] {
+        var out: [Highlight] = []
+        for (name, num, den) in TrialStore.ratioPairs {
+            guard let ref = TrialStore.ratioReference(name),
+                  let n = list.first(where: { $0.test == num }),
+                  let d = list.first(where: { $0.test == den }) else { continue }
+            for side in ["D", "E"] {
+                let nv = side == "D" ? n.right : n.left
+                let dv = side == "D" ? d.right : d.left
+                guard let nv, let dv, dv > 0 else { continue }
+                let r = nv / dv
+                let numColor: Color, denColor: Color
+                if r < ref * 0.9 { numColor = Theme.bad; denColor = Theme.good }
+                else if r > ref * 1.1 { numColor = Theme.good; denColor = Theme.bad }
+                else { numColor = Theme.good; denColor = Theme.good }
+                out.append(Highlight(muscles: TestMuscles.forTest(num), side: side, color: numColor, strong: true))
+                out.append(Highlight(muscles: TestMuscles.forTest(den), side: side, color: denColor, strong: true))
+            }
+        }
+        return out
+    }
+}

@@ -115,6 +115,41 @@ struct SummaryView: View {
                                 s.bestLeft.map { CurveChart.Series(name: "Esq", curve: $0.curve, color: Theme.leftColor) }
                             ].compactMap { $0 })
                             .frame(height: 140)
+                            ForEach([("Dir", s.bestRight), ("Esq", s.bestLeft)], id: \.0) { item in
+                                if let m = item.1?.metrics {
+                                    Text("\(item.0): média \(Fmt.kg(m.meanForce)) kgf · até o pico \(String(format: "%.1f", m.timeToPeak)) s · contração \(String(format: "%.1f", m.contractionTime)) s · fadiga \(String(format: "%.0f", m.fatigue))% · RFD* \(m.rfd.map { String(format: "%.0f", $0) } ?? "–") kgf/s")
+                                        .font(.caption2).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .card()
+                    }
+
+                    ForEach(store.endurance(for: patient)) { t in
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("\(t.test) · \(t.side) · resistência").font(.headline)
+                            CurveChart(series: [.init(name: t.side, curve: t.curve, color: Theme.brand)])
+                                .frame(height: 140)
+                            if let e = t.enduranceMetrics {
+                                Text(String(format: "%d repetições · máx %.1f kgf · média %.1f kgf · queda %.0f%% · total %.0f s",
+                                            e.reps.count, e.peak, e.meanForce, e.drop, e.totalTime))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .card()
+                    }
+
+                    let imb = Imbalance.highlights(list)
+                    if !imb.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Desequilíbrio agonista/antagonista").font(.headline)
+                            HStack(spacing: 12) {
+                                BodyFigure(front: true, highlights: imb)
+                                BodyFigure(front: false, highlights: imb)
+                            }
+                            .frame(height: 220)
+                            Text("Verde = equilibrado · Vermelho = grupo relativamente fraco (referências em Ajustes)")
+                                .font(.caption2).foregroundStyle(.secondary)
                         }
                         .card()
                     }
@@ -166,7 +201,8 @@ struct SummaryView: View {
                         shareURL = ReportBuilder.makePDF(ReportData(
                             patient: patient, date: date ?? Date(), info: store.info(patient),
                             summaries: list, previous: store.previousSummaries(for: patient),
-                            logo: LogoStore.shared.image))
+                            logo: LogoStore.shared.image,
+                            endurance: store.endurance(for: patient)))
                         working = false
                         showShare = shareURL != nil
                     } label: {
