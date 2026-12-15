@@ -268,7 +268,7 @@ private struct DetailCard: View {
                     s.bestRight.map { CurveChart.Series(name: "Dir", curve: $0.curve, color: Theme.brand) },
                     s.bestLeft.map { CurveChart.Series(name: "Esq", curve: $0.curve, color: Theme.leftColor) }
                 ].compactMap { $0 }, compact: true)
-                .frame(height: 95)
+                .frame(height: 85)
                 attempts("Dir", "D")
                 attempts("Esq", "E")
             }
@@ -405,7 +405,7 @@ private struct ClosingPage: View {
 enum ReportBuilder {
     @MainActor
     static func makePDF(_ data: ReportData, to dest: URL? = nil, pngDir: URL? = nil) -> URL? {
-        let perPage = 6
+        let perPage = 4
         var chunks: [[TestSummary]] = []
         var rest = data.summaries
         while !rest.isEmpty {

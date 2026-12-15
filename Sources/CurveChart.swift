@@ -52,7 +52,6 @@ struct CurveChart: View {
         .chartForegroundStyleScale(domain: series.map(\.name), range: series.map(\.color))
         .chartXScale(domain: 0...maxT)
         .chartYScale(domain: 0...maxY)
-        .chartXAxisLabel(compact ? "" : "segundos", alignment: .trailing)
         .chartLegend(series.count > 1 && !compact ? .visible : .hidden)
         .chartXAxis {
             AxisMarks(values: .automatic(desiredCount: compact ? 3 : 5)) { _ in
