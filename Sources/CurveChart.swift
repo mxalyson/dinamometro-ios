@@ -53,7 +53,32 @@ struct CurveChart: View {
         .chartXScale(domain: 0...maxT)
         .chartYScale(domain: 0...maxY)
         .chartXAxisLabel(compact ? "" : "segundos", alignment: .trailing)
-        .chartLegend(series.count > 1 ? .visible : .hidden)
-        .font(compact ? .system(size: 7) : .caption2)
+        .chartLegend(series.count > 1 && !compact ? .visible : .hidden)
+        .chartXAxis {
+            AxisMarks(values: .automatic(desiredCount: compact ? 3 : 5)) { _ in
+                AxisGridLine()
+                AxisValueLabel().font(.system(size: compact ? 6 : 10))
+            }
+        }
+        .chartYAxis {
+            AxisMarks(position: .trailing, values: .automatic(desiredCount: compact ? 3 : 4)) { _ in
+                AxisGridLine()
+                AxisValueLabel().font(.system(size: compact ? 6 : 10))
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            if compact && series.count > 1 {
+                HStack(spacing: 8) {
+                    ForEach(series, id: \.name) { s in
+                        HStack(spacing: 3) {
+                            RoundedRectangle(cornerRadius: 1).fill(s.color).frame(width: 10, height: 2)
+                            Text(s.name).font(.system(size: 6))
+                        }
+                    }
+                }
+                .padding(2)
+                .background(Color.white.opacity(0.8))
+            }
+        }
     }
 }

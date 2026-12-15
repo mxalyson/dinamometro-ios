@@ -268,7 +268,7 @@ private struct DetailCard: View {
                     s.bestRight.map { CurveChart.Series(name: "Dir", curve: $0.curve, color: Theme.brand) },
                     s.bestLeft.map { CurveChart.Series(name: "Esq", curve: $0.curve, color: Theme.leftColor) }
                 ].compactMap { $0 }, compact: true)
-                .frame(height: 70)
+                .frame(height: 95)
                 attempts("Dir", "D")
                 attempts("Esq", "E")
             }
