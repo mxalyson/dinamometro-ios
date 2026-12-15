@@ -63,13 +63,18 @@ struct ContentView: View {
                         liveCard
                         chartCard
                         setupCard
-                        recordCard
+                        recordCard.id("record")
                         resultsCard.id("results")
                         debugCard
                     }
                     .padding()
                 }
                 .onAppear {
+                    if ProcessInfo.processInfo.arguments.contains("-showLastTrial") {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                            proxy.scrollTo("record", anchor: .center)
+                        }
+                    }
                     if ProcessInfo.processInfo.arguments.contains("-showResults") {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                             proxy.scrollTo("results", anchor: .top)
